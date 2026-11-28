@@ -980,6 +980,8 @@ struct Ep0Device {
 	uint64_t expBytesSent = 0;
 	bool expLimited = false;
 	uint32_t expIpsSent = 0;
+	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
+	int rwFirstErrno = 0;
 	uint64_t expSessionStart = 0;
 	uint32_t expTxid = 0;
 
@@ -1130,6 +1132,7 @@ struct Ep0Device {
 	void
 	expWalk(const char *dirpath, const char *relbase, uint32_t depth, uint16_t rootTag)
 	{
+		/* counters reset per root in runExport around each call */
 		if (expBytesSent >= kUxfSessionCap || expFilesSent >= kUxfFilesMax) {
 			expLimited = true;
 			return;
@@ -1180,11 +1183,31 @@ struct Ep0Device {
 					    relbase[0] ? "/" : "", nm);
 					if (cw > 0 && static_cast<size_t>(cw) < sizeof(child) &&
 					    rw > 0 && static_cast<size_t>(rw) < sizeof(childRel)) {
-						if (de->d_type == DT_REG ||
-						    (de->d_type == DT_UNKNOWN && depth == 0)) {
-							expFile(child, childRel, rootTag);
-						} else if (de->d_type == DT_DIR && depth > 0) {
-							expWalk(child, childRel, depth - 1, rootTag);
+						/* H733b: APFS readdir does not populate d_type
+						 * reliably - probe every entry with a transient
+						 * lookup and act on the real vnode type. Counters
+						 * make a zero-file session self-explaining. */
+						rwEntries++;
+						vfs_context_t kx = vfs_context_kernel();
+						vnode_t px = nullptr;
+						const int lerr = vnode_lookup(child, 0, &px, kx);
+						if (lerr != 0 || px == nullptr) {
+							rwLkFail++;
+							if (rwFirstErrno == 0) {
+								rwFirstErrno = lerr != 0 ? lerr : -1;
+							}
+						} else {
+							const enum vtype vt = vnode_vtype(px);
+							vnode_put(px);
+							if (vt == VDIR && depth > 0) {
+								rwDirs++;
+								expWalk(child, childRel, depth - 1, rootTag);
+							} else if (vt == VREG) {
+								rwRegs++;
+								expFile(child, childRel, rootTag);
+							} else {
+								rwOther++;
+							}
 						}
 					}
 				}
@@ -1225,8 +1248,24 @@ struct Ep0Device {
 		uxfRecord(kUxfBegin, txid, 0, 0, 0, info, 16);
 		IOLog("NATIVE_UXF: session=%u begin\n", txid);
 		for (int i = 0; i < kExpRootCount; i++) {
+			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
+			rwFirstErrno = 0;
+			/* root directory itself may be absent (logd never created it):
+			 * probe it once and report the root's own lookup outcome. */
+			{
+				vfs_context_t rx = vfs_context_kernel();
+				vnode_t rp = nullptr;
+				const int rerr = vnode_lookup(expRootPath(i), 0, &rp, rx);
+				if (rerr != 0 || rp == nullptr) {
+					IOLog("NATIVE_UXF: root=%d absent errno=%d\n", i + 1, rerr);
+					continue;
+				}
+				vnode_put(rp);
+			}
 			expWalk(expRootPath(i), "", expRootDepth(i),
 			    static_cast<uint16_t>(i + 1));
+			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u lkfail=%u/%d\n",
+			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwLkFail, rwFirstErrno);
 			if (expBytesSent >= kUxfSessionCap) {
 				expLimited = true;
 			}
