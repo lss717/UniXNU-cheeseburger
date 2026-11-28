@@ -974,14 +974,28 @@ struct Ep0Device {
 	 * fixed-length prefix reads on that same vnode, size recheck afterwards
 	 * for rotation detection. Paths are the four fixed roots below; names
 	 * from readdir are restricted to [A-Za-z0-9._-] so no traversal or
-	 * volume escape is expressible. */
+	 * volume escape is expressible. H733c tightens the file boundary:
+	 * read-only is not a substitute for it. No component at or below a
+	 * validated root may be a symbolic link - every entry is typed by a
+	 * VNODE_LOOKUP_NOFOLLOW probe (a symlink surfaces as a VLNK vnode and
+	 * is refused, never followed) and the fixed roots are verified prefix
+	 * by prefix; every bound vnode must live on the root's mount
+	 * (vnode_mount equality), directories with a foreign mount are not
+	 * descended (vnode_mountedhere); files export from the exact
+	 * validated object (no re-resolution) under a usecount
+	 * (vnode_getwithref/vnode_rele) around the read operations. */
+	static const int kUxfChainFlags = VNODE_LOOKUP_NOFOLLOW;
+	static const int kUxfProbeFlags =
+	    VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT;
 	uint32_t expPathId = 0;
 	uint32_t expFilesSent = 0;
 	uint64_t expBytesSent = 0;
 	bool expLimited = false;
 	uint32_t expIpsSent = 0;
 	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
+	uint32_t rwSym = 0, rwFirm = 0;
 	int rwFirstErrno = 0;
+	mount_t expRootMount = nullptr;
 	uint64_t expSessionStart = 0;
 	uint32_t expTxid = 0;
 
@@ -1017,8 +1031,11 @@ struct Ep0Device {
 	}
 
 	void
-	expFile(const char *path, const char *relpath, uint16_t rootTag)
+	expFile(vnode_t vp, const char *relpath, uint16_t rootTag)
 	{
+		/* H733c: vp is the exact object the probe validated (NOFOLLOW
+		 * lookup, VREG, root mount). The caller's iocount is borrowed -
+		 * this function never drops it; operations hold a usecount. */
 		if (expFilesSent >= kUxfFilesMax || expBytesSent >= kUxfSessionCap) {
 			expLimited = true;
 			return;
@@ -1027,12 +1044,10 @@ struct Ep0Device {
 			return;
 		}
 		vfs_context_t ctx = vfs_context_kernel();
-		vnode_t vp = nullptr;
-		if (vnode_lookup(path, 0, &vp, ctx) != 0 || vp == nullptr) {
+		if (vnode_vtype(vp) != VREG || vnode_mount(vp) != expRootMount) {
 			return;
 		}
-		if (vnode_vtype(vp) != VREG) {
-			vnode_put(vp);
+		if (!vnode_getwithref(vp)) {
 			return;
 		}
 		struct vnode_attr va;
@@ -1041,7 +1056,7 @@ struct Ep0Device {
 		VATTR_WANTED(&va, va_data_size);
 		VATTR_WANTED(&va, va_modify_time);
 		if (VNOP_GETATTR(vp, &va, ctx) != 0) {
-			vnode_put(vp);
+			vnode_rele(vp);
 			return;
 		}
 		const uint64_t size0 = va.va_data_size;
@@ -1059,7 +1074,7 @@ struct Ep0Device {
 			expFilesSent++;
 			uint8_t z[32] = {};
 			uxfRecord(kUxfClose, expTxid, id, 0, 0x0100, z, 32); /* EMPTY-complete */
-			vnode_put(vp);
+			vnode_rele(vp);
 			return;
 		}
 		const bool ips = rootTag == 3;
@@ -1122,7 +1137,7 @@ struct Ep0Device {
 		if (ips) {
 			expIpsSent++;
 		}
-		vnode_put(vp);
+		vnode_rele(vp);
 		if (expFilesSent % 8 == 0) {
 			IOLog("NATIVE_UXF: progress files=%u bytes=%llu\n", expFilesSent,
 			    static_cast<unsigned long long>(expBytesSent));
@@ -1130,22 +1145,19 @@ struct Ep0Device {
 	}
 
 	void
-	expWalk(const char *dirpath, const char *relbase, uint32_t depth, uint16_t rootTag)
+	expWalk(vnode_t dvp, const char *dirpath, const char *relbase, uint32_t depth,
+	    uint16_t rootTag)
 	{
-		/* counters reset per root in runExport around each call */
+		/* H733c: dvp is a borrowed, probe-validated VDIR on the root mount
+		 * with no foreign mount on it (the root anchor itself excepted); by
+		 * induction over the probe chain no component above it is a symlink.
+		 * The caller keeps and drops the iocount. Counters reset per root
+		 * in runExport around each call. */
 		if (expBytesSent >= kUxfSessionCap || expFilesSent >= kUxfFilesMax) {
 			expLimited = true;
 			return;
 		}
 		vfs_context_t ctx = vfs_context_kernel();
-		vnode_t dvp = nullptr;
-		if (vnode_lookup(dirpath, 0, &dvp, ctx) != 0 || dvp == nullptr) {
-			return;
-		}
-		if (vnode_vtype(dvp) != VDIR) {
-			vnode_put(dvp);
-			return;
-		}
 		uint8_t dbuf[4096];
 		uint64_t cookie = 0;
 		for (;;) {
@@ -1183,14 +1195,20 @@ struct Ep0Device {
 					    relbase[0] ? "/" : "", nm);
 					if (cw > 0 && static_cast<size_t>(cw) < sizeof(child) &&
 					    rw > 0 && static_cast<size_t>(rw) < sizeof(childRel)) {
-						/* H733b: APFS readdir does not populate d_type
-						 * reliably - probe every entry with a transient
-						 * lookup and act on the real vnode type. Counters
-						 * make a zero-file session self-explaining. */
+						/* H733c: APFS readdir d_type is unreliable,
+						 * so every entry is typed by its own
+						 * NOFOLLOW|NOCROSSMOUNT probe: a symlink
+						 * surfaces as VLNK and is refused, never
+						 * followed; a vnode on another volume is
+						 * refused; a directory with a foreign mount
+						 * on it is not descended. The validated
+						 * object itself is handed to the recursion
+						 * and to the binder - no re-resolution. */
 						rwEntries++;
 						vfs_context_t kx = vfs_context_kernel();
 						vnode_t px = nullptr;
-						const int lerr = vnode_lookup(child, 0, &px, kx);
+						const int lerr = vnode_lookup(child, kUxfProbeFlags,
+						    &px, kx);
 						if (lerr != 0 || px == nullptr) {
 							rwLkFail++;
 							if (rwFirstErrno == 0) {
@@ -1198,16 +1216,24 @@ struct Ep0Device {
 							}
 						} else {
 							const enum vtype vt = vnode_vtype(px);
-							vnode_put(px);
-							if (vt == VDIR && depth > 0) {
+							if (vt == VLNK) {
+								rwSym++;
+							} else if (vnode_mount(px) != expRootMount) {
+								rwFirm++;
+							} else if (vt == VDIR) {
 								rwDirs++;
-								expWalk(child, childRel, depth - 1, rootTag);
+								if (depth > 0 &&
+								    vnode_mountedhere(px) == nullptr) {
+									expWalk(px, child, childRel,
+									    depth - 1, rootTag);
+								}
 							} else if (vt == VREG) {
 								rwRegs++;
-								expFile(child, childRel, rootTag);
+								expFile(px, childRel, rootTag);
 							} else {
 								rwOther++;
 							}
+							vnode_put(px);
 						}
 					}
 				}
@@ -1220,7 +1246,6 @@ struct Ep0Device {
 				break;
 			}
 		}
-		vnode_put(dvp);
 	}
 
 	void
@@ -1249,23 +1274,76 @@ struct Ep0Device {
 		IOLog("NATIVE_UXF: session=%u begin\n", txid);
 		for (int i = 0; i < kExpRootCount; i++) {
 			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
+			rwSym = rwFirm = 0;
 			rwFirstErrno = 0;
-			/* root directory itself may be absent (logd never created it):
-			 * probe it once and report the root's own lookup outcome. */
+			expRootMount = nullptr;
+			/* H733c: the fixed root is verified prefix by prefix with a
+			 * NOFOLLOW lookup. Every component is the last element of some
+			 * prefix, so a symlinked or non-directory component anywhere
+			 * in the chain refuses the root outright; a root logd never
+			 * created still shows up here as ENOENT. */
+			vnode_t rp = nullptr;
+			int chainDepth = 0;
+			int chainErr = 0;
+			bool chainOk = false;
 			{
 				vfs_context_t rx = vfs_context_kernel();
-				vnode_t rp = nullptr;
-				const int rerr = vnode_lookup(expRootPath(i), 0, &rp, rx);
-				if (rerr != 0 || rp == nullptr) {
-					IOLog("NATIVE_UXF: root=%d absent errno=%d\n", i + 1, rerr);
-					continue;
+				char pref[320];
+				const size_t rl = strlen(expRootPath(i));
+				chainOk = rl < sizeof(pref);
+				if (chainOk) {
+					memcpy(pref, expRootPath(i), rl + 1);
+					char *q = pref + 1;
+					for (;;) {
+						char *slash = strchr(q, '/');
+						if (slash != nullptr) {
+							*slash = '\0';
+						}
+						chainDepth++;
+						vnode_t cvp = nullptr;
+						const int e = vnode_lookup(pref, kUxfChainFlags,
+						    &cvp, rx);
+						if (e != 0 || cvp == nullptr) {
+							chainOk = false;
+							chainErr = e != 0 ? e : -1;
+						} else if (vnode_vtype(cvp) != VDIR) {
+							chainOk = false;
+							chainErr = -2;   /* VLNK or other non-dir */
+						}
+						if (!chainOk) {
+							if (cvp != nullptr) {
+								vnode_put(cvp);
+							}
+							break;
+						}
+						if (slash == nullptr) {
+							rp = cvp;      /* full path verified: hold it */
+							break;
+						}
+						vnode_put(cvp);
+						*slash = '/';
+						q = slash + 1;
+					}
 				}
-				vnode_put(rp);
 			}
-			expWalk(expRootPath(i), "", expRootDepth(i),
+			if (!chainOk) {
+				IOLog("NATIVE_UXF: root=%d chain=%d refused errno=%d\n", i + 1,
+				    chainDepth, chainErr);
+				continue;
+			}
+			expRootMount = vnode_mount(rp);
+			if (expRootMount == nullptr) {
+				IOLog("NATIVE_UXF: root=%d nomount\n", i + 1);
+				vnode_put(rp);
+				continue;
+			}
+			IOLog("NATIVE_UXF: root=%d chain=%d ok\n", i + 1, chainDepth);
+			expWalk(rp, expRootPath(i), "", expRootDepth(i),
 			    static_cast<uint16_t>(i + 1));
-			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u lkfail=%u/%d\n",
-			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwLkFail, rwFirstErrno);
+			vnode_put(rp);
+			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u lkfail=%u/%d\n",
+			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwSym, rwFirm,
+			    rwLkFail, rwFirstErrno);
 			if (expBytesSent >= kUxfSessionCap) {
 				expLimited = true;
 			}
