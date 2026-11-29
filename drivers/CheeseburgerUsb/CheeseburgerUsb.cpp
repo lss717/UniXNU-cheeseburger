@@ -1000,6 +1000,7 @@ struct Ep0Device {
 	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
 	uint32_t rwSym = 0, rwFirm = 0, rwNameSkip = 0, rwParseStop = 0;
 	uint32_t rwHexDone = 0;
+	uint32_t rwRefFail = 0;
 	uint64_t rwRdBytes = 0;
 	int rwRdErr = 0;
 	int rwFirstErrno = 0;
@@ -1055,7 +1056,15 @@ struct Ep0Device {
 		if (vnode_vtype(vp) != VREG || vnode_mount(vp) != expRootMount) {
 			return;
 		}
-		if (!vnode_getwithref(vp)) {
+		/* H733h: vnode_getwithref returns 0 on success (errno style) -
+		 * the old truthiness test inverted it and refused EVERY valid
+		 * file (field: regs=8/77 with files=0, lkfail=0). */
+		const int gerr = vnode_getwithref(vp);
+		if (gerr != 0) {
+			rwRefFail++;
+			if (rwFirstErrno == 0) {
+				rwFirstErrno = gerr;
+			}
 			return;
 		}
 		struct vnode_attr va;
@@ -1345,6 +1354,7 @@ struct Ep0Device {
 			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
 			rwSym = rwFirm = rwNameSkip = rwParseStop = 0;
 			rwHexDone = 0;
+			rwRefFail = 0;
 			rwRdBytes = 0;
 			rwRdErr = 0;
 			rwFirstErrno = 0;
@@ -1413,9 +1423,9 @@ struct Ep0Device {
 			expWalk(rp, expRootPath(i), "", expRootDepth(i),
 			    static_cast<uint16_t>(i + 1));
 			vnode_put(rp);
-			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u skip=%u rdbytes=%llu rderr=%d pstop=%u lkfail=%u/%d\n",
+			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u skip=%u rdbytes=%llu rderr=%d pstop=%u reffail=%u lkfail=%u/%d\n",
 			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwSym, rwFirm,
-			    rwNameSkip, (unsigned long long)rwRdBytes, rwRdErr, rwParseStop,
+			    rwNameSkip, (unsigned long long)rwRdBytes, rwRdErr, rwParseStop, rwRefFail,
 			    rwLkFail, rwFirstErrno);
 			if (expBytesSent >= kUxfSessionCap) {
 				expLimited = true;
