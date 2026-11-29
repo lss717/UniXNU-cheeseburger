@@ -993,7 +993,9 @@ struct Ep0Device {
 	bool expLimited = false;
 	uint32_t expIpsSent = 0;
 	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
-	uint32_t rwSym = 0, rwFirm = 0;
+	uint32_t rwSym = 0, rwFirm = 0, rwNameSkip = 0;
+	uint64_t rwRdBytes = 0;
+	int rwRdErr = 0;
 	int rwFirstErrno = 0;
 	mount_t expRootMount = nullptr;
 	uint64_t expSessionStart = 0;
@@ -1175,6 +1177,10 @@ struct Ep0Device {
 			int ncookies = 0;
 			const errno_t e = VNOP_READDIR(dvp, uio, 0, &eofflag, &ncookies, ctx);
 			size_t got = sizeof(dbuf) - uio_resid(uio);
+			if (e != 0 && rwRdErr == 0) {
+				rwRdErr = e;
+			}
+			rwRdBytes += got;
 			if (e != 0 || got == 0 || eofflag != 0) {
 				uio_free(uio);
 				break;
@@ -1236,6 +1242,8 @@ struct Ep0Device {
 							vnode_put(px);
 						}
 					}
+				} else {
+					rwNameSkip++;
 				}
 				pp += de->d_reclen;
 			}
@@ -1274,7 +1282,9 @@ struct Ep0Device {
 		IOLog("NATIVE_UXF: session=%u begin\n", txid);
 		for (int i = 0; i < kExpRootCount; i++) {
 			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
-			rwSym = rwFirm = 0;
+			rwSym = rwFirm = rwNameSkip = 0;
+			rwRdBytes = 0;
+			rwRdErr = 0;
 			rwFirstErrno = 0;
 			expRootMount = nullptr;
 			/* H733c: the fixed root is verified prefix by prefix with a
@@ -1341,9 +1351,9 @@ struct Ep0Device {
 			expWalk(rp, expRootPath(i), "", expRootDepth(i),
 			    static_cast<uint16_t>(i + 1));
 			vnode_put(rp);
-			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u lkfail=%u/%d\n",
+			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u skip=%u rdbytes=%llu rderr=%d lkfail=%u/%d\n",
 			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwSym, rwFirm,
-			    rwLkFail, rwFirstErrno);
+			    rwNameSkip, (unsigned long long)rwRdBytes, rwRdErr, rwLkFail, rwFirstErrno);
 			if (expBytesSent >= kUxfSessionCap) {
 				expLimited = true;
 			}
