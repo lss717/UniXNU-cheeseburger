@@ -986,8 +986,12 @@ struct Ep0Device {
 	 * (vnode_getwithref/vnode_rele) around the read operations. */
 	static constexpr size_t kDirentNameOff = offsetof(struct dirent, d_name);
 	static const int kUxfChainFlags = VNODE_LOOKUP_NOFOLLOW;
-	static const int kUxfProbeFlags =
-	    VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT;
+	/* H733g: NOCROSSMOUNT was poison - the fixed roots live behind a
+	 * mount/firmlink junction, so with the flag every child lookup died
+	 * ENOENT (field: entries parsed, lkfail=all, errno=2). Containment
+	 * is enforced by the vnode_mount equality and mountedhere checks,
+	 * which the NOFOLLOW lookup still gives us room to evaluate. */
+	static const int kUxfProbeFlags = VNODE_LOOKUP_NOFOLLOW;
 	uint32_t expPathId = 0;
 	uint32_t expFilesSent = 0;
 	uint64_t expBytesSent = 0;
@@ -995,6 +999,7 @@ struct Ep0Device {
 	uint32_t expIpsSent = 0;
 	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
 	uint32_t rwSym = 0, rwFirm = 0, rwNameSkip = 0, rwParseStop = 0;
+	uint32_t rwHexDone = 0;
 	uint64_t rwRdBytes = 0;
 	int rwRdErr = 0;
 	int rwFirstErrno = 0;
@@ -1182,6 +1187,18 @@ struct Ep0Device {
 				rwRdErr = e;
 			}
 			rwRdBytes += got;
+			if (rwHexDone == 0 && got > 0) {
+				/* ground-truth layout evidence: first 48 bytes hex of
+				 * the first non-empty readdir buffer, once per root */
+				rwHexDone = 1;
+				char hx[3 * 48 + 1];
+				size_t hn = got < 48 ? got : 48;
+				for (size_t hi = 0; hi < hn; hi++) {
+					snprintf(hx + 3 * hi, 4, "%02x ", dbuf[hi]);
+				}
+				hx[3 * hn - 1 < 0 ? 0 : 3 * hn - 1] = '\0';
+				IOLog("NATIVE_UXF: root=%d hex=%s\n", rootTag, hx);
+			}
 			/* H733f: eofflag=1 only says THIS buffer hit end-of-directory -
 			 * APFS delivers small directories complete in the very first
 			 * call (field: rdbytes=300 with pstop=0 entries=0, parse never
@@ -1327,6 +1344,7 @@ struct Ep0Device {
 		for (int i = 0; i < kExpRootCount; i++) {
 			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
 			rwSym = rwFirm = rwNameSkip = rwParseStop = 0;
+			rwHexDone = 0;
 			rwRdBytes = 0;
 			rwRdErr = 0;
 			rwFirstErrno = 0;
