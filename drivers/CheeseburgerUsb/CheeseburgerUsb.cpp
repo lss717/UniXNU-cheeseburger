@@ -511,6 +511,13 @@ struct Ep0Device {
 	bool notifyPending = false;
 	bool fault = false;
 	bool transferBusy[6] = {};
+	/* H733i: TX watchdog - field deaths show EP3 transfers started but
+	 * no completion ever handled (burst-correlated, boots #1/#8). The
+	 * TRB memory is authoritative: poll it when busy exceeds a threshold
+	 * and reap silently-completed transfers (recovered), or count
+	 * genuinely-pending ones (pending) as a recovery diagnostic. */
+	uint64_t busyStart[6] = {};
+	uint32_t txWatchRecovered = 0, txWatchPending = 0;
 	uint32_t transferRequested[6] = {};
 	uint32_t bootId = 0;
 	uint32_t logSequence = 0;
@@ -614,6 +621,7 @@ struct Ep0Device {
 		}
 		syncDma(dma + trbOffset, sizeof(uint32_t) * 4, false);
 		transferBusy[endpoint] = true;
+		busyStart[endpoint] = mach_absolute_time();
 		transferRequested[endpoint] = length;
 		if (command(endpoint, kDepcmdTypeStartTransfer,
 		    static_cast<uint32_t>(trbPhysical >> 32),
@@ -1445,11 +1453,52 @@ struct Ep0Device {
 	}
 
 	void
+	void
+	pollStuckBulkIn()
+	{
+		/* reap from TRB memory what the completion event may have lost;
+		 * 100 ms threshold ~3-4 missed pump ticks */
+		if (!transferBusy[3] || fault) {
+			return;
+		}
+		const uint64_t now = mach_absolute_time();
+		if (now - busyStart[3] < 1920000ULL * 100ULL / 1000ULL) {
+			return;
+		}
+		syncDma(dma + kBulkInTrbOffset, sizeof(uint32_t) * 4, true);
+		volatile uint32_t *trb = reinterpret_cast<volatile uint32_t *>(
+		    dma + kBulkInTrbOffset);
+		if ((trb[3] & kTrbHwo) != 0) {
+			txWatchPending++;
+			if (txWatchPending == 1U || txWatchPending % 512U == 0U) {
+				IOLog("CHEESEBURGER_USB: txwatch pending=%u trb=%08x/%08x\n",
+				    txWatchPending, trb[2], trb[3]);
+			}
+			return;
+		}
+		const uint32_t remaining = trb[2] & 0xffffffU;
+		const uint32_t status = trb[2] >> 28;
+		if (remaining > transferRequested[3] || status != 0) {
+			IOLog("CHEESEBURGER_USB: txwatch bad-completion trb=%08x/%08x req=%u\n",
+			    trb[2], trb[3], transferRequested[3]);
+			fault = true;
+			return;
+		}
+		transferBusy[3] = false;
+		txWatchRecovered++;
+		if (txWatchRecovered == 1U || txWatchRecovered % 64U == 0U) {
+			IOLog("CHEESEBURGER_USB: txwatch recovered=%u pending=%u\n",
+			    txWatchRecovered, txWatchPending);
+		}
+	}
+
+	void
 	transmit()
 	{
 		if (!configured || fault) {
 			return;
 		}
+		pollStuckBulkIn();
 		sendNotification();
 		sendLogFrame();
 		if (uxfReady == 1U) {
