@@ -1182,7 +1182,12 @@ struct Ep0Device {
 				rwRdErr = e;
 			}
 			rwRdBytes += got;
-			if (e != 0 || got == 0 || eofflag != 0) {
+			/* H733f: eofflag=1 only says THIS buffer hit end-of-directory -
+			 * APFS delivers small directories complete in the very first
+			 * call (field: rdbytes=300 with pstop=0 entries=0, parse never
+			 * ran because the old condition bailed before parsing).
+			 * Parse first, stop on EOF after. */
+			if (e != 0 || got == 0) {
 				uio_free(uio);
 				break;
 			}
@@ -1285,6 +1290,9 @@ struct Ep0Device {
 			}
 			cookie = static_cast<uint64_t>(uio_offset(uio));
 			uio_free(uio);
+			if (eofflag != 0) {
+				break;
+			}
 			if (mach_absolute_time() - expSessionStart > kUxfSessionTicks) {
 				expLimited = true;
 				break;
