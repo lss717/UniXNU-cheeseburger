@@ -1187,12 +1187,34 @@ struct Ep0Device {
 			}
 			uint8_t *pp = dbuf;
 			uint8_t *end = dbuf + got;
-			while (pp + sizeof(struct dirent) <= end) {
-				struct dirent *de = reinterpret_cast<struct dirent *>(pp);
-				if (de->d_reclen == 0 || pp + de->d_reclen > end) {
+			/* H733e: APFS readdir returns compact records in the padded
+			 * dirent layout - 16-byte header (u64 ino, u16 reclen@8,
+			 * u8 type@10, u16 namlen@12), name starts at 16, reclen is
+			 * the aligned name+NUL. The old precondition sizeof(struct
+			 * dirent) (272) exceeded even an 88-byte whole directory,
+			 * so nothing was ever parsed (field rdbytes>0 with
+			 * entries=0 skip=0). Parse raw offsets with triple bounds;
+			 * entry typing stays the NOFOLLOW probe's job; d_type is
+			 * deliberately ignored. */
+			while (pp + 16 <= end) {
+				uint16_t reclen = 0, nlen = 0;
+				memcpy(&reclen, pp + 8, sizeof(reclen));
+				memcpy(&nlen, pp + 12, sizeof(nlen));
+				if (reclen < 17 || pp + reclen > end) {
 					break;
 				}
-				const char *nm = de->d_name;
+				if (nlen > static_cast<uint16_t>(reclen - 16)) {
+					nlen = static_cast<uint16_t>(reclen - 16);
+				}
+				if (pp + 16 + nlen > end) {
+					break;
+				}
+				char nm[181];
+				if (nlen > 180) {
+					nlen = 180;
+				}
+				memcpy(nm, pp + 16, nlen);
+				nm[nlen] = '\0';
 				if (nm[0] != '.' && expNameOk(nm)) {
 					char child[320];
 					char childRel[260];
@@ -1245,7 +1267,7 @@ struct Ep0Device {
 				} else {
 					rwNameSkip++;
 				}
-				pp += de->d_reclen;
+				pp += reclen;
 			}
 			cookie = static_cast<uint64_t>(uio_offset(uio));
 			uio_free(uio);
