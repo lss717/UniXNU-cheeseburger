@@ -1453,7 +1453,6 @@ struct Ep0Device {
 	}
 
 	void
-	void
 	pollStuckBulkIn()
 	{
 		/* reap from TRB memory what the completion event may have lost;
