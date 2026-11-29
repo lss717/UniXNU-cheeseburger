@@ -984,6 +984,7 @@ struct Ep0Device {
 	 * descended (vnode_mountedhere); files export from the exact
 	 * validated object (no re-resolution) under a usecount
 	 * (vnode_getwithref/vnode_rele) around the read operations. */
+	static constexpr size_t kDirentNameOff = offsetof(struct dirent, d_name);
 	static const int kUxfChainFlags = VNODE_LOOKUP_NOFOLLOW;
 	static const int kUxfProbeFlags =
 	    VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT;
@@ -993,7 +994,7 @@ struct Ep0Device {
 	bool expLimited = false;
 	uint32_t expIpsSent = 0;
 	uint32_t rwEntries = 0, rwRegs = 0, rwDirs = 0, rwOther = 0, rwLkFail = 0;
-	uint32_t rwSym = 0, rwFirm = 0, rwNameSkip = 0;
+	uint32_t rwSym = 0, rwFirm = 0, rwNameSkip = 0, rwParseStop = 0;
 	uint64_t rwRdBytes = 0;
 	int rwRdErr = 0;
 	int rwFirstErrno = 0;
@@ -1187,33 +1188,46 @@ struct Ep0Device {
 			}
 			uint8_t *pp = dbuf;
 			uint8_t *end = dbuf + got;
-			/* H733e: APFS readdir returns compact records in the padded
-			 * dirent layout - 16-byte header (u64 ino, u16 reclen@8,
-			 * u8 type@10, u16 namlen@12), name starts at 16, reclen is
-			 * the aligned name+NUL. The old precondition sizeof(struct
-			 * dirent) (272) exceeded even an 88-byte whole directory,
-			 * so nothing was ever parsed (field rdbytes>0 with
-			 * entries=0 skip=0). Parse raw offsets with triple bounds;
-			 * entry typing stays the NOFOLLOW probe's job; d_type is
-			 * deliberately ignored. */
-			while (pp + 16 <= end) {
-				uint16_t reclen = 0, nlen = 0;
-				memcpy(&reclen, pp + 8, sizeof(reclen));
-				memcpy(&nlen, pp + 12, sizeof(nlen));
-				if (reclen < 17 || pp + reclen > end) {
+			/* H733e(corrected): the EXPORT_HDRS dirent is the iOS variant
+			 * (d_ino@0, d_seekoff@8, d_reclen@16, d_namlen@18, d_type@20,
+			 * name@21, sizeof 1048). APFS emits compact records: reclen is
+			 * the aligned header+name+NUL (~24 for ".", ~40 for a 16-char
+			 * name), so the old precondition pp + 1048 <= end never held -
+			 * that, not an empty directory, is why field rdbytes 300/1920/88
+			 * produced entries=0 skip=0 rderr=0. Parse via the compiler's
+			 * own struct offsets bounded by d_name; typing stays the
+			 * NOFOLLOW probe's job; pstop names the loop's exit reason. */
+			while (pp + kDirentNameOff <= end) {
+				const struct dirent *de = reinterpret_cast<const struct dirent *>(pp);
+				const uint16_t reclen = de->d_reclen;
+				const uint16_t nlenRaw = de->d_namlen;
+				if (reclen < static_cast<uint16_t>(kDirentNameOff + 2)) {
+					if (rwParseStop == 0) {
+						rwParseStop = 1;
+					}
 					break;
 				}
-				if (nlen > static_cast<uint16_t>(reclen - 16)) {
-					nlen = static_cast<uint16_t>(reclen - 16);
+				if (pp + reclen > end) {
+					if (rwParseStop == 0) {
+						rwParseStop = 2;
+					}
+					break;
 				}
-				if (pp + 16 + nlen > end) {
+				uint16_t nlen = nlenRaw;
+				if (nlen > static_cast<uint16_t>(reclen - kDirentNameOff)) {
+					nlen = static_cast<uint16_t>(reclen - kDirentNameOff);
+				}
+				if (pp + kDirentNameOff + nlen > end) {
+					if (rwParseStop == 0) {
+						rwParseStop = 3;
+					}
 					break;
 				}
 				char nm[181];
 				if (nlen > 180) {
 					nlen = 180;
 				}
-				memcpy(nm, pp + 16, nlen);
+				memcpy(nm, de->d_name, nlen);
 				nm[nlen] = '\0';
 				if (nm[0] != '.' && expNameOk(nm)) {
 					char child[320];
@@ -1304,7 +1318,7 @@ struct Ep0Device {
 		IOLog("NATIVE_UXF: session=%u begin\n", txid);
 		for (int i = 0; i < kExpRootCount; i++) {
 			rwEntries = rwRegs = rwDirs = rwOther = rwLkFail = 0;
-			rwSym = rwFirm = rwNameSkip = 0;
+			rwSym = rwFirm = rwNameSkip = rwParseStop = 0;
 			rwRdBytes = 0;
 			rwRdErr = 0;
 			rwFirstErrno = 0;
@@ -1373,9 +1387,10 @@ struct Ep0Device {
 			expWalk(rp, expRootPath(i), "", expRootDepth(i),
 			    static_cast<uint16_t>(i + 1));
 			vnode_put(rp);
-			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u skip=%u rdbytes=%llu rderr=%d lkfail=%u/%d\n",
+			IOLog("NATIVE_UXF: root=%d entries=%u regs=%u dirs=%u other=%u sym=%u firm=%u skip=%u rdbytes=%llu rderr=%d pstop=%u lkfail=%u/%d\n",
 			    i + 1, rwEntries, rwRegs, rwDirs, rwOther, rwSym, rwFirm,
-			    rwNameSkip, (unsigned long long)rwRdBytes, rwRdErr, rwLkFail, rwFirstErrno);
+			    rwNameSkip, (unsigned long long)rwRdBytes, rwRdErr, rwParseStop,
+			    rwLkFail, rwFirstErrno);
 			if (expBytesSent >= kUxfSessionCap) {
 				expLimited = true;
 			}
