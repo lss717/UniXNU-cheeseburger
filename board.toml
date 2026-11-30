@@ -159,8 +159,7 @@ kernel_args = [
   "sheng-aks-publish=1",
   "sheng-gpu-addon=1",
   "sheng-no-lc=1",
-  "offline-accelerator=1",
-  "_offline-accelerator-plugin=A540Trace",
+  # H761: offline-accelerator + plugin args REMOVED (single factor): no IOGPUFamily load, no AGXAccelerator stub publish
   "sheng-gpu-power=7",
 ]
 
