@@ -185,6 +185,12 @@ text_fixups = [
   "dyld_shared_cache_arm64.03,28d6ae4,490932b028013b39fd7bc1a8,490932b03f013b39fd7bc1a8",
   "dyld_shared_cache_arm64.03,28d7b7c,4809329000813b39fd7bc1a8,480932901f813b39fd7bc1a8",
   "dyld_shared_cache_arm64.03,28d7ce0,2900805209c12339c0035fd6,290080521fc12339c0035fd6",
+  # H760: complete the dizi-proven working set (their entries 2-3 + 13; entry 4 = BTAudioHALPlugin,
+  # file absent from our SystemOS cryptex, skipped; their entries 1-4 are OS-profile defaults).
+  # Bytes verified MATCH against our 044-76034-038.dmg 2026-12-01 (h760-check.py).
+  "dyld_shared_cache_arm64.13,1b05bec,44008052,24008052",
+  "dyld_shared_cache_arm64.13,1b05b08,44008052,24008052",
+  "dyld_shared_cache_arm64.11,34f3b84,979701944914d794,e0031faa1f2003d5",
 ]
 
 # Extra action entries appended after the kernel entry. The UniXNU UI already
