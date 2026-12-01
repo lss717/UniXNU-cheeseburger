@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""H764: qualify and bundle the OP5 touch archives.
+
+Runs the original HID qualification (scripts/build-native-hid-input.py, core),
+compiles NativeTouchSyna through the same arm-driver recipe, converts both to
+deferred-registration ("late") objects exactly like the display archives, and
+emits the two -force_load archives that build-xnu-4k-baseline.sh links.
+"""
+import hashlib,json,os,subprocess,sys
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+def run(cmd):
+    r=subprocess.run([str(c) for c in cmd],capture_output=True,text=True)
+    if r.returncode!=0:
+        sys.stderr.write(r.stdout[-3000:]+r.stderr[-3000:])
+        raise SystemExit('command failed: '+' '.join(str(c) for c in cmd))
+    return r.stdout
+# 1. HID qualification and objects (also writes OriginalHidDeviceABI.h)
+print(run(['python3',ROOT/'scripts/build-native-hid-input.py']),end='')
+# 2. NativeTouchSyna compile + object audit via the shared recipe
+print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeTouchSyna']),end='')
+def llvmBin():
+    p=os.environ.get('LLVM_BIN')
+    if p:return Path(p)
+    out=run(['brew','--prefix','llvm']).strip()
+    return Path(out)/'bin'
+llvm=llvmBin()
+touch=ROOT/'build/native-touch-syna';touch.mkdir(exist_ok=True)
+hid=ROOT/'build/native-hid-input'
+run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_NativeTouchSyna.cpp',
+     touch/'NativeTouchSyna.o',touch/'NativeTouchSyna.late.o'])
+run(['xcrun','ar','rcs',touch/'libNativeTouchSyna.late.a',touch/'NativeTouchSyna.late.o'])
+run(['xcrun','ar','rcs',hid/'libNativeHidInput.late.a',hid/'NativeHidInput.late.o',hid/'hid-original-bindings.o'])
+def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+report={'touch_archive_sha256':sha(touch/'libNativeTouchSyna.late.a'),
+        'hid_archive_sha256':sha(hid/'libNativeHidInput.late.a'),
+        'source_sha256':sha(ROOT/'drivers/NativeTouchSyna/NativeTouchSyna.cpp'),
+        'hid_source_sha256':sha(ROOT/'drivers/NativeHidInput/NativeHidInput.cpp')}
+(touch/'build-report.json').write_text(json.dumps(report,indent=2)+'\n')
+print('PASS: touch archives',json.dumps(report,indent=2))

@@ -161,6 +161,7 @@ kernel_args = [
   "sheng-no-lc=1",
   # H761: offline-accelerator + plugin args REMOVED (single factor): no IOGPUFamily load, no AGXAccelerator stub publish
   "sheng-gpu-power=7",
+  "cheeseburger-touch=1",
 ]
 
 # Extra action entries appended after the kernel entry. The UniXNU UI already
