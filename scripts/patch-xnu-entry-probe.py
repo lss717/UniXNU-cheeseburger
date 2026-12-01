@@ -437,7 +437,11 @@ def main():
             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
     def cave_empty(va):
         off = file_offset(va)
-        return not any(data[off:off + CAVE_SIZE])
+        for k in range(0, CAVE_SIZE, 4):
+            probe = struct.unpack_from('<I', data, off + k)[0]
+            if probe and probe != 0xd503201f:
+                return False
+        return True
 
     used_caves = []
 
@@ -513,7 +517,8 @@ def main():
             common_entry = panic_common_entry(Path(tmp), code, load)
         if load + len(code) > PANIC_CAVE_END:
             raise SystemExit(f'panic screen is {len(code):#x} bytes at {load:#x}, the padding ends at {PANIC_CAVE_END:#x}')
-        if any(data[file_offset(load):file_offset(load) + len(code)]):
+        pad = bytes(data[file_offset(load):file_offset(load) + len(code)])
+        if any(word and word != 0xd503201f for word in struct.unpack_from('<%dI' % (len(pad) // 4), pad)):
             raise SystemExit(f'Padding at {load:#x} is not empty')
         data[file_offset(load):file_offset(load) + len(code)] = code
         struct.pack_into('<I', data, file_offset(PANIC_VA), branch(PANIC_VA, entry))
