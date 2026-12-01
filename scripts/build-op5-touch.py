@@ -25,15 +25,24 @@ else:
     print(run(['python3',ROOT/'scripts/build-native-hid-input.py']),end='')
 # 2. NativeTouchSyna compile + object audit via the shared recipe
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeTouchSyna']),end='')
-def llvmBin():
-    p=os.environ.get('LLVM_BIN')
-    if p:return Path(p)
-    out=run(['brew','--prefix','llvm']).strip()
-    return Path(out)/'bin'
-llvm=llvmBin()
+import shutil
+def findObjcopy():
+    for cand in ('llvm-objcopy','llvm-objcopy-mp-20','llvm-objcopy-mp-19','llvm-objcopy-mp'):
+        w=shutil.which(cand)
+        if w:return w
+    try:
+        w=shutil.which(run(['brew','--prefix','llvm']).strip() and 'x')  # never
+    except Exception: pass
+    try:
+        prefix=run(['brew','--prefix','llvm']).strip()
+        c=str(Path(prefix)/'bin'/'llvm-objcopy')
+        if Path(c).is_file():return c
+    except Exception: pass
+    raise SystemExit('llvm-objcopy not found (set LLVM_OBJCOPY)')
+OBJCOPY=os.environ.get('LLVM_OBJCOPY') or findObjcopy()
 touch=ROOT/'build/native-touch-syna';touch.mkdir(exist_ok=True)
 hid=ROOT/'build/native-hid-input'
-run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func',
+run([OBJCOPY,'--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeTouchSyna.cpp',
      touch/'NativeTouchSyna.o',touch/'NativeTouchSyna.late.o'])
 run(['xcrun','ar','rcs',touch/'libNativeTouchSyna.late.a',touch/'NativeTouchSyna.late.o'])
