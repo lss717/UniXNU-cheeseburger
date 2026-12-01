@@ -22,7 +22,7 @@ obj2=out/'NativeProbeMin.o2'
 cmd2=list(cmd); 
 for i,a in enumerate(cmd2):
     if a.endswith('NativeProbeMin.o'): cmd2[i]=str(obj2)
-subprocess.run([str(c) for c in cmd2],check=True)
+subprocess.run([str(c) for c in cmd2],check=True,cwd=str(ROOT/'.cache/xnu-work/osfmk'))
 late=out/'NativeProbeMin.late.o'
 llvm=os.environ.get('LLVM_BIN')
 def tool(name):
