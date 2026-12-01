@@ -15,8 +15,14 @@ def run(cmd):
         sys.stderr.write(r.stdout[-3000:]+r.stderr[-3000:])
         raise SystemExit('command failed: '+' '.join(str(c) for c in cmd))
     return r.stdout
-# 1. HID qualification and objects (also writes OriginalHidDeviceABI.h)
-print(run(['python3',ROOT/'scripts/build-native-hid-input.py']),end='')
+# 1. HID qualification and objects (also writes OriginalHidDeviceABI.h).
+# H764-T decoupling: TOUCH_SKIP_HID=1 builds the touch archive alone
+# (HID ABI qualification for 21H461 is a separate work item).
+import os as _os
+if _os.environ.get('TOUCH_SKIP_HID')=='1':
+    print('SKIP: hid qualification (TOUCH_SKIP_HID=1)')
+else:
+    print(run(['python3',ROOT/'scripts/build-native-hid-input.py']),end='')
 # 2. NativeTouchSyna compile + object audit via the shared recipe
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeTouchSyna']),end='')
 def llvmBin():
@@ -31,10 +37,11 @@ run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeTouchSyna.cpp',
      touch/'NativeTouchSyna.o',touch/'NativeTouchSyna.late.o'])
 run(['xcrun','ar','rcs',touch/'libNativeTouchSyna.late.a',touch/'NativeTouchSyna.late.o'])
-run(['xcrun','ar','rcs',hid/'libNativeHidInput.late.a',hid/'NativeHidInput.late.o',hid/'hid-original-bindings.o'])
+if _os.environ.get('TOUCH_SKIP_HID')!='1':
+    run(['xcrun','ar','rcs',hid/'libNativeHidInput.late.a',hid/'NativeHidInput.late.o',hid/'hid-original-bindings.o'])
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 report={'touch_archive_sha256':sha(touch/'libNativeTouchSyna.late.a'),
-        'hid_archive_sha256':sha(hid/'libNativeHidInput.late.a'),
+        'hid_archive_sha256':(sha(hid/'libNativeHidInput.late.a') if (hid/'libNativeHidInput.late.a').exists() else None),
         'source_sha256':sha(ROOT/'drivers/NativeTouchSyna/NativeTouchSyna.cpp'),
         'hid_source_sha256':sha(ROOT/'drivers/NativeHidInput/NativeHidInput.cpp')}
 (touch/'build-report.json').write_text(json.dumps(report,indent=2)+'\n')
