@@ -41,7 +41,7 @@ if _os.environ.get('TOUCH_SKIP_HID')!='1':
     run(['xcrun','ar','rcs',hid/'libNativeHidInput.late.a',hid/'NativeHidInput.late.o',hid/'hid-original-bindings.o'])
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 report={'touch_archive_sha256':sha(touch/'libNativeTouchSyna.late.a'),
-        'hid_archive_sha256':(sha(hid/'libNativeHidInput.late.a') if (hid/'libNativeHidInput.late.a').exists() else None),
+        'hid_archive_sha256':(sha(hid/'libNativeHidInput.late.a') if (hid/'libNativeHidInput.late.a').is_file() else None),
         'source_sha256':sha(ROOT/'drivers/NativeTouchSyna/NativeTouchSyna.cpp'),
         'hid_source_sha256':sha(ROOT/'drivers/NativeHidInput/NativeHidInput.cpp')}
 (touch/'build-report.json').write_text(json.dumps(report,indent=2)+'\n')
