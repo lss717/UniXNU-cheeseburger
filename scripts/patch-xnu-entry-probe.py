@@ -510,7 +510,8 @@ def main():
     if args.panic_screen:
         # Right after the last probe cave in use, so the padding is shared as tightly as possible.
         PANIC_CAVE = max(CAVES[stage] for _, stage, _ in sites) + CAVE_SIZE
-        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)]):
+        pad_span = bytes(data[file_offset(PANIC_CAVE):file_offset(PANIC_CAVE_END)])
+        if word(PANIC_VA) in (0, 0xFFFFFFFF) or any(w and w != 0xd503201f for w in struct.unpack_from('<%dI' % (len(pad_span) // 4), pad_span)):
             raise SystemExit('panic() or the panic screen padding is not as expected')
         with tempfile.TemporaryDirectory() as tmp:
             code, load, entry = assemble_c(ROOT / 'scripts/xnu-panic-screen.c', PANIC_CAVE, Path(tmp), kernel_names)
