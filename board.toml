@@ -147,7 +147,7 @@ kernel_args = [
   "dyld_flags=0x8a",
   "max_task_pmem=0",
   "-apfs_shared_datavolume",
-  "cpus=2",
+  "cpus=4",   /* H776: raised from cpus=2 per user; online count is measured in the beat row (cpus=/avail=/seen=) */
   "cheeseburger-usb=2",
   "sheng-data-persist=1",
   "allow-root-hash-mismatch=1",
