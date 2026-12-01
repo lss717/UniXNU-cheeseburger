@@ -16,6 +16,21 @@
 // were enabled. active means Bulk-IN log frames actually completed within
 // kStatusActiveHoldTicks; the counters are monotonic evidence of transfer.
 extern "C" {
+// H779 (STATUS 623/624): with a second core online (sheng-smp=1) run()'s poll/
+// completion path and the command worker thread genuinely overlap. The original
+// design is lock-free by assumption (see the comment above) and was only
+// accidentally safe on one CPU: startTransfer() checks transferBusy[ep], writes
+// the TRB and only then marks it busy, while command() busy-waits - a window of
+// microseconds to (worst case) a second. Two threads could therefore claim the
+// same endpoint, and the loser's completion then hit "unexpected completion"
+// and latched fault, killing the live log while the kernel itself stayed healthy.
+// One mutex now serialises claim+submit and read+clear. Both callers run in
+// thread context, command() never blocks on the other thread, and no path nests
+// inside the lock, so this cannot deadlock.
+static IOLock *gUsbXferLock = nullptr;
+static inline void usbXferLockEnter(void) { if (gUsbXferLock != nullptr) IOLockLock(gUsbXferLock); }
+static inline void usbXferLockLeave(void) { if (gUsbXferLock != nullptr) IOLockUnlock(gUsbXferLock); }
+
 volatile uint32_t native_usb_status_started = 0;
 volatile uint32_t native_usb_status_connected = 0;
 volatile uint32_t native_usb_status_active = 0;
@@ -554,7 +569,9 @@ struct Ep0Device {
 	startTransfer(unsigned endpoint, uint32_t trbOffset, uint32_t dataOffset,
 	    uint32_t length, uint32_t control)
 	{
+		usbXferLockEnter();
 		if (endpoint >= 6 || transferBusy[endpoint]) {
+			usbXferLockLeave();
 			return false;
 		}
 		const uint64_t buffer = dmaPhysical + dataOffset;
@@ -571,19 +588,24 @@ struct Ep0Device {
 		syncDma(dma + trbOffset, sizeof(uint32_t) * 4, false);
 		transferBusy[endpoint] = true;
 		transferRequested[endpoint] = length;
-		if (command(endpoint, kDepcmdTypeStartTransfer,
+		const bool started = command(endpoint, kDepcmdTypeStartTransfer,
 		    static_cast<uint32_t>(trbPhysical >> 32),
-		    static_cast<uint32_t>(trbPhysical), 0)) {
-			return true;
+		    static_cast<uint32_t>(trbPhysical), 0);
+		if (!started) {
+			transferBusy[endpoint] = false;
 		}
-		transferBusy[endpoint] = false;
-		return false;
+		usbXferLockLeave();
+		return started;
 	}
 
 	int
 	completeTransfer(unsigned endpoint, uint32_t trbOffset)
 	{
+		// H779: claim state and the TRB read/clear are one critical section.
+		int result = -1;
+		usbXferLockEnter();
 		if (endpoint >= 6 || !transferBusy[endpoint]) {
+			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: unexpected completion ep=%u\n", endpoint);
 			fault = true;
 			return -1;
@@ -595,6 +617,7 @@ struct Ep0Device {
 		const uint32_t status = trb[2] >> 28;
 		if ((trb[3] & kTrbHwo) != 0 ||
 		    remaining > transferRequested[endpoint]) {
+			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: invalid completion ep=%u trb=%08x/%08x\n",
 			    endpoint, trb[2], trb[3]);
 			fault = true;
@@ -602,15 +625,18 @@ struct Ep0Device {
 		}
 		transferBusy[endpoint] = false;
 		if (endpoint <= 1 && status == kTrbStatusSetupPending) {
-			return kCompletionSetupPending;
-		}
-		if (status != 0) {
+			result = kCompletionSetupPending;
+		} else if (status != 0) {
+			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: invalid completion ep=%u trb=%08x/%08x\n",
 			    endpoint, trb[2], trb[3]);
 			fault = true;
 			return -1;
+		} else {
+			result = static_cast<int>(transferRequested[endpoint] - remaining);
 		}
-		return static_cast<int>(transferRequested[endpoint] - remaining);
+		usbXferLockLeave();
+		return result;
 	}
 
 	uint32_t
@@ -709,7 +735,9 @@ struct Ep0Device {
 		dataEndpoints = false;
 		dtr = false;
 		notifyPending = false;
+		usbXferLockEnter();
 		bzero(transferBusy, sizeof(transferBusy));
+		usbXferLockLeave();
 		return true;
 	}
 
@@ -1042,7 +1070,9 @@ struct Ep0Device {
 			notifyPending = false;
 			setupArmed = false;
 			phase = Phase::Idle;
+			usbXferLockEnter();
 			bzero(transferBusy, sizeof(transferBusy));
+			usbXferLockLeave();
 			native_usb_status_connected = 0U;
 			native_usb_status_active = 0U;
 			IOLog("CHEESEBURGER_USB: disconnect\n");
@@ -1055,7 +1085,9 @@ struct Ep0Device {
 			notifyPending = false;
 			setupArmed = false;
 			phase = Phase::Idle;
+			usbXferLockEnter();
 			bzero(transferBusy, sizeof(transferBusy));
+			usbXferLockLeave();
 			native_usb_status_connected = 0U;
 			native_usb_status_active = 0U;
 			IOLog("CHEESEBURGER_USB: bus reset\n");
@@ -1510,6 +1542,12 @@ cheeseburger_usb_probe_start(void)
 	if (!__atomic_compare_exchange_n(&attempted, &expected, 1, false,
 	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 		return;
+	}
+
+	// H779: allocate while still single-threaded; a failure only degrades to
+	// the previous behaviour, it must not stop the console.
+	if (gUsbXferLock == nullptr) {
+		gUsbXferLock = IOLockAlloc();
 	}
 
 	IOLog("CHEESEBURGER_USB: mode=%u requested\n", mode);
