@@ -129,7 +129,6 @@ kernel_args = [
   "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
   "offline-legacy-retire=1",
-  "offline-legacy-pm=1",
   "offline-legacy-unit-scale=3",
   "sheng-disable-watchdogd=1",
   "sheng-lite=1",
@@ -150,11 +149,13 @@ kernel_args = [
   # Two diagnostic-only arguments were removed so the unchanged hardware/display
   # configuration fits the 1000-byte command-line limit exactly.
   # sheng-smp-gic prepares the target redistributor before cross-cluster CPU_ON;
-  # ICC_SGI1R is inert on this SoC, so route XNU inter-processor messages over SPI.
+  # ICC_SGI1R is inert on this SoC. SPI carries the self-IPI that clears
+  # SIGPdisabled before the first cross-call.
   "cpus=8",
   "sheng-smp=1",
   "sheng-smp-gic=1",
   "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
   "cheeseburger-usb=2",
   "sheng-data-persist=1",
   "allow-root-hash-mismatch=1",
