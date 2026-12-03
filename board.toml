@@ -150,11 +150,11 @@ kernel_args = [
   # Two diagnostic-only arguments were removed so the unchanged hardware/display
   # configuration fits the 1000-byte command-line limit exactly.
   # sheng-smp-gic prepares the target redistributor before cross-cluster CPU_ON;
-  # armcpu-self-ipi clears XNU's per-CPU signal-disabled state after startup.
+  # ICC_SGI1R is inert on this SoC, so route XNU inter-processor messages over SPI.
   "cpus=8",
   "sheng-smp=1",
   "sheng-smp-gic=1",
-  "armcpu-self-ipi=1",
+  "armcpu-spi-ipi=1",
   "cheeseburger-usb=2",
   "sheng-data-persist=1",
   "allow-root-hash-mismatch=1",
