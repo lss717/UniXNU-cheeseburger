@@ -147,8 +147,13 @@ kernel_args = [
   "dyld_flags=0x8a",
   "max_task_pmem=0",
   "-apfs_shared_datavolume",
-  # H776: raised from cpus=2 per user; the beat row measures what is really online (cpus=/avail=/seen=).
-  "cpus=4",
+  # H830: declare both MSM8998 clusters and explicitly launch every secondary CPU.
+  # sheng-smp-gic prepares the target redistributor before cross-cluster CPU_ON;
+  # armcpu-self-ipi clears XNU's per-CPU signal-disabled state after startup.
+  "cpus=8",
+  "sheng-smp=1",
+  "sheng-smp-gic=1",
+  "armcpu-self-ipi=1",
   "cheeseburger-usb=2",
   "sheng-data-persist=1",
   "allow-root-hash-mismatch=1",
