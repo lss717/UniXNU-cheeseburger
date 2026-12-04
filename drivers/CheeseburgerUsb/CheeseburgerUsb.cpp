@@ -149,6 +149,38 @@ constexpr uint32_t kTrbCtlNormal = 1U << 4;
 constexpr uint32_t kDepevtStatusBusErr = 1U << 0;
 constexpr uint32_t kTrbStatusSetupPending = 2;
 constexpr int kCompletionSetupPending = -2;
+// H854: an endpoint completion can be delivered while the associated TRB still
+// advertises HWO. Treating that as a permanent process fault loses the ability
+// to service later disconnect/reset/connect events. Rebuild from a controller
+// stop/reset instead, with a bounded number of attempts per observed fault.
+constexpr uint32_t kRecoveryMaxAttempts = 3;
+constexpr uint32_t kRecoveryMaxTotalAttempts = 12;
+constexpr uint64_t kRecoveryInitialDelayTicks = 250ULL * 19200000ULL / 1000ULL;
+constexpr uint64_t kRecoverySecondDelayTicks = 1000ULL * 19200000ULL / 1000ULL;
+constexpr uint64_t kRecoveryThirdDelayTicks = 2000ULL * 19200000ULL / 1000ULL;
+
+enum RecoveryFaultScope : uint32_t {
+	kRecoveryFaultNone = 0,
+	kRecoveryFaultEndpoint = 1,
+	kRecoveryFaultController = 2,
+};
+
+enum RecoveryFaultReason : uint32_t {
+	kRecoveryReasonUnexpectedCompletion = 1,
+	kRecoveryReasonInvalidCompletion = 2,
+	kRecoveryReasonCompletionStatus = 3,
+	kRecoveryReasonEp0StatusArm = 4,
+	kRecoveryReasonRxArm = 5,
+	kRecoveryReasonEndpointConfig = 6,
+	kRecoveryReasonEp0SetupArm = 7,
+	kRecoveryReasonEp0Stall = 8,
+	kRecoveryReasonNotifyArm = 9,
+	kRecoveryReasonEp0DataArm = 10,
+	kRecoveryReasonBusResetConfig = 11,
+	kRecoveryReasonTransferBusError = 12,
+	kRecoveryReasonControlDataLength = 13,
+	kRecoveryReasonEventRing = 14,
+};
 
 constexpr uint8_t kDeviceDescriptor[] = {
 	18, 1, 0x00, 0x02, 0x02, 0x02, 0x01, 64,
@@ -489,6 +521,23 @@ struct Ep0Device {
 	bool dtr = false;
 	bool notifyPending = false;
 	bool fault = false;
+	bool faultLogged = false;
+	bool recoveryTerminal = false;
+	bool recoveryInProgress = false;
+	RecoveryFaultScope faultScope = kRecoveryFaultNone;
+	uint32_t faultReason = 0;
+	uint32_t faultEndpoint = 0;
+	uint32_t faultEvent = 0;
+	uint32_t faultTrb0 = 0;
+	uint32_t faultTrb1 = 0;
+	uint32_t faultTrb2 = 0;
+	uint32_t faultTrb3 = 0;
+	uint32_t recoveryAttempts = 0;
+	uint32_t recoveryTotalAttempts = 0;
+	uint32_t recoverySuccesses = 0;
+	uint32_t recoveryFailures = 0;
+	uint32_t recoveryGeneration = 0;
+	uint64_t recoveryDeadlineTicks = 0;
 	bool transferBusy[6] = {};
 	uint32_t transferRequested[6] = {};
 	uint32_t bootId = 0;
@@ -537,6 +586,94 @@ struct Ep0Device {
 			IODelay(10);
 		}
 		return false;
+	}
+
+	static const char *
+	faultScopeName(RecoveryFaultScope scope)
+	{
+		return scope == kRecoveryFaultEndpoint ? "endpoint" :
+		    scope == kRecoveryFaultController ? "controller" : "none";
+	}
+
+	static const char *
+	endpointDirection(unsigned endpoint)
+	{
+		return endpoint == 1 || endpoint == 3 || endpoint == 5 ? "in" : "out";
+	}
+
+	uint64_t
+	recoveryDelayTicks(uint32_t completedAttempts)
+	{
+		if (completedAttempts == 0) return kRecoveryInitialDelayTicks;
+		if (completedAttempts == 1) return kRecoverySecondDelayTicks;
+		return kRecoveryThirdDelayTicks;
+	}
+
+	void
+	latchFault(RecoveryFaultScope scope, uint32_t reason, uint32_t endpoint,
+	    uint32_t event = 0, uint32_t trb0 = 0, uint32_t trb1 = 0,
+	    uint32_t trb2 = 0, uint32_t trb3 = 0)
+	{
+		if (fault) return;
+		fault = true;
+		if (recoveryInProgress) return;
+		faultLogged = false;
+		recoveryTerminal = false;
+		faultScope = scope;
+		faultReason = reason;
+		faultEndpoint = endpoint;
+		faultEvent = event;
+		faultTrb0 = trb0;
+		faultTrb1 = trb1;
+		faultTrb2 = trb2;
+		faultTrb3 = trb3;
+		recoveryAttempts = 0;
+		recoveryDeadlineTicks = mach_absolute_time() + recoveryDelayTicks(0);
+		native_usb_status_fault = 1U;
+		native_usb_status_connected = 0U;
+		native_usb_status_active = 0U;
+	}
+
+	void
+	resetProtocolState()
+	{
+		usbXferLockEnter();
+		bzero(transferBusy, sizeof(transferBusy));
+		bzero(transferRequested, sizeof(transferRequested));
+		usbXferLockLeave();
+		configured = false;
+		dataEndpoints = false;
+		dtr = false;
+		notifyPending = false;
+		setupArmed = false;
+		dataIn = false;
+		phase = Phase::Idle;
+		logCursor = -1;
+		rebootPending = false;
+		rebootAckSubmitted = false;
+		rebootArmed = false;
+		rebootRequestId = 0;
+		__atomic_store_n(&native_usb_reboot_requested, 0U, __ATOMIC_RELEASE);
+		native_usb_status_connected = 0U;
+		native_usb_status_active = 0U;
+	}
+
+	void
+	rearmRecovery(const char *trigger)
+	{
+		if (!fault) return;
+		if (recoveryTotalAttempts >= kRecoveryMaxTotalAttempts) {
+			IOLog("NATIVE_USB_RECOVERY: state=rearm-suppressed trigger=%s "
+			    "total_attempts=%u generation=%u\n", trigger,
+			    recoveryTotalAttempts, recoveryGeneration);
+			recoveryTerminal = true;
+			return;
+		}
+		recoveryAttempts = 0;
+		recoveryTerminal = false;
+		recoveryDeadlineTicks = mach_absolute_time() + recoveryDelayTicks(0);
+		IOLog("NATIVE_USB_RECOVERY: state=rearmed trigger=%s generation=%u\n",
+		    trigger, recoveryGeneration);
 	}
 
 	bool
@@ -599,7 +736,7 @@ struct Ep0Device {
 	}
 
 	int
-	completeTransfer(unsigned endpoint, uint32_t trbOffset)
+	completeTransfer(unsigned endpoint, uint32_t trbOffset, uint32_t event)
 	{
 		// H779: claim state and the TRB read/clear are one critical section.
 		int result = -1;
@@ -607,7 +744,8 @@ struct Ep0Device {
 		if (endpoint >= 6 || !transferBusy[endpoint]) {
 			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: unexpected completion ep=%u\n", endpoint);
-			fault = true;
+			latchFault(kRecoveryFaultEndpoint,
+			    kRecoveryReasonUnexpectedCompletion, endpoint, event);
 			return -1;
 		}
 		syncDma(dma + trbOffset, sizeof(uint32_t) * 4, true);
@@ -615,12 +753,18 @@ struct Ep0Device {
 		    dma + trbOffset);
 		const uint32_t remaining = trb[2] & 0xffffffU;
 		const uint32_t status = trb[2] >> 28;
+		const uint32_t trb0 = trb[0];
+		const uint32_t trb1 = trb[1];
+		const uint32_t trb2 = trb[2];
+		const uint32_t trb3 = trb[3];
 		if ((trb[3] & kTrbHwo) != 0 ||
 		    remaining > transferRequested[endpoint]) {
 			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: invalid completion ep=%u trb=%08x/%08x\n",
-			    endpoint, trb[2], trb[3]);
-			fault = true;
+			    endpoint, trb2, trb3);
+			latchFault(kRecoveryFaultEndpoint,
+			    kRecoveryReasonInvalidCompletion, endpoint, event,
+			    trb0, trb1, trb2, trb3);
 			return -1;
 		}
 		transferBusy[endpoint] = false;
@@ -629,8 +773,10 @@ struct Ep0Device {
 		} else if (status != 0) {
 			usbXferLockLeave();
 			IOLog("CHEESEBURGER_USB: invalid completion ep=%u trb=%08x/%08x\n",
-			    endpoint, trb[2], trb[3]);
-			fault = true;
+			    endpoint, trb2, trb3);
+			latchFault(kRecoveryFaultEndpoint,
+			    kRecoveryReasonCompletionStatus, endpoint, event,
+			    trb0, trb1, trb2, trb3);
 			return -1;
 		} else {
 			result = static_cast<int>(transferRequested[endpoint] - remaining);
@@ -659,7 +805,8 @@ struct Ep0Device {
 		if (!started) {
 			IOLog("CHEESEBURGER_USB: control status retries exhausted ep=%u\n",
 			    endpoint);
-			fault = true;
+			latchFault(kRecoveryFaultEndpoint, kRecoveryReasonEp0StatusArm,
+			    endpoint);
 			return 0;
 		}
 		return 1;
@@ -673,7 +820,7 @@ struct Ep0Device {
 		}
 		if (!startTransfer(2, kRxTrbOffset, kRxOffset, kRxBytes,
 		    kTrbCtlNormal)) {
-			fault = true;
+			latchFault(kRecoveryFaultEndpoint, kRecoveryReasonRxArm, 2);
 			return false;
 		}
 		return true;
@@ -698,7 +845,8 @@ struct Ep0Device {
 		    !command(5, kDepcmdTypeSetEpConfig, interruptIn,
 		    (1U << 8) | (8U << 16) | (5U << 25), 0) ||
 		    !command(5, kDepcmdTypeSetTransferResource, 1, 0, 0)) {
-			fault = true;
+			latchFault(kRecoveryFaultController,
+			    kRecoveryReasonEndpointConfig, 0);
 			return false;
 		}
 		write(kDalepena, read(kDalepena) | 3U | (1U << 2) | (1U << 3) |
@@ -758,7 +906,8 @@ struct Ep0Device {
 		}
 		if (!setupArmed) {
 			IOLog("CHEESEBURGER_USB: EP0 setup arm retries exhausted\n");
-			fault = true;
+			latchFault(kRecoveryFaultController,
+			    kRecoveryReasonEp0SetupArm, 0);
 		}
 		return setupArmed;
 	}
@@ -767,7 +916,8 @@ struct Ep0Device {
 	stall()
 	{
 		if (!command(0, kDepcmdTypeSetStall, 0, 0, 0)) {
-			fault = true;
+			latchFault(kRecoveryFaultController,
+			    kRecoveryReasonEp0Stall, 0);
 			return;
 		}
 		setupArmed = false;
@@ -818,7 +968,7 @@ struct Ep0Device {
 		memcpy(data, serialState, sizeof(serialState));
 		if (!startTransfer(5, kNotifyTrbOffset, kNotifyOffset,
 		    sizeof(serialState), kTrbCtlNormal)) {
-			fault = true;
+			latchFault(kRecoveryFaultEndpoint, kRecoveryReasonNotifyArm, 5);
 			return false;
 		}
 		notifyPending = false;
@@ -1033,7 +1183,8 @@ struct Ep0Device {
 			const uint32_t transferLength = (length + 63U) & ~63U;
 			if (!startTransfer(0, kDataTrbOffset, kDataOffset, transferLength,
 			    kTrbCtlData)) {
-				fault = true;
+				latchFault(kRecoveryFaultEndpoint,
+				    kRecoveryReasonEp0DataArm, 0);
 			}
 			return;
 		}
@@ -1055,7 +1206,8 @@ struct Ep0Device {
 		phase = Phase::DataIn;
 		if (!startTransfer(1, kDataTrbOffset, kDataOffset, responseLength,
 		    kTrbCtlData)) {
-			fault = true;
+			latchFault(kRecoveryFaultEndpoint,
+			    kRecoveryReasonEp0DataArm, 1);
 		}
 	}
 
@@ -1064,43 +1216,30 @@ struct Ep0Device {
 	{
 		const unsigned type = (event >> 8) & 0xf;
 		if (type == 0) {
-			configured = false;
-			dataEndpoints = false;
-			dtr = false;
-			notifyPending = false;
-			setupArmed = false;
-			phase = Phase::Idle;
-			usbXferLockEnter();
-			bzero(transferBusy, sizeof(transferBusy));
-			usbXferLockLeave();
-			native_usb_status_connected = 0U;
-			native_usb_status_active = 0U;
+			resetProtocolState();
 			IOLog("CHEESEBURGER_USB: disconnect\n");
+			rearmRecovery("disconnect");
 		} else if (type == 1) {
 			const uint32_t dcfg = read(kDcfg) & ~(0x7fU << 3);
 			write(kDcfg, dcfg);
-			configured = false;
-			dataEndpoints = false;
-			dtr = false;
-			notifyPending = false;
-			setupArmed = false;
-			phase = Phase::Idle;
-			usbXferLockEnter();
-			bzero(transferBusy, sizeof(transferBusy));
-			usbXferLockLeave();
-			native_usb_status_connected = 0U;
-			native_usb_status_active = 0U;
+			resetProtocolState();
 			IOLog("CHEESEBURGER_USB: bus reset\n");
-			if (!configureEp0()) {
-				fault = true;
-				return;
+			if (fault) {
+				rearmRecovery("bus-reset");
+			} else if (!configureEp0()) {
+				latchFault(kRecoveryFaultController,
+				    kRecoveryReasonBusResetConfig, 0, event);
+			} else {
+				armSetup();
 			}
-			armSetup();
 		} else if (type == 2) {
 			connectGeneration++;
 			IOLog("CHEESEBURGER_USB: connect done speed=%u generation=%u\n",
 			    read(kDsts) & 7U, connectGeneration);
-			if (phase == Phase::Idle && !setupArmed) {
+			if (fault) {
+				IOLog("NATIVE_USB_RECOVERY: state=observed trigger=connect "
+				    "generation=%u\n", recoveryGeneration);
+			} else if (phase == Phase::Idle && !setupArmed) {
 				armSetup();
 			}
 		} else if (type == 3) {
@@ -1172,7 +1311,8 @@ struct Ep0Device {
 			if ((status & kDepevtStatusBusErr) != 0) {
 				IOLog("CHEESEBURGER_USB: transfer error ep=%u status=%u\n",
 				    endpoint, status);
-				fault = true;
+				latchFault(kRecoveryFaultEndpoint,
+				    kRecoveryReasonTransferBusError, endpoint, event);
 				return;
 			}
 			uint32_t trbOffset = 0;
@@ -1191,7 +1331,8 @@ struct Ep0Device {
 			} else if (endpoint == 5) {
 				trbOffset = kNotifyTrbOffset;
 			}
-			const int completed = trbOffset ? completeTransfer(endpoint, trbOffset) : -1;
+			const int completed = trbOffset ?
+			    completeTransfer(endpoint, trbOffset, event) : -1;
 			if (completed == kCompletionSetupPending) {
 				IOLog("CHEESEBURGER_USB: control setup-pending rearm ep=%u\n",
 				    endpoint);
@@ -1238,7 +1379,9 @@ struct Ep0Device {
 				} else {
 					IOLog("CHEESEBURGER_USB: bad line coding length=%d\n",
 					    completed);
-					fault = true;
+					latchFault(kRecoveryFaultEndpoint,
+					    kRecoveryReasonControlDataLength,
+					    endpoint, event);
 					return;
 				}
 				phase = Phase::WaitStatus;
@@ -1259,7 +1402,8 @@ struct Ep0Device {
 		const uint32_t count = read(kGevntcount) & 0xffff;
 		if (count > kEventBytes || (count & 3) != 0) {
 			IOLog("CHEESEBURGER_USB: invalid event count=%u\n", count);
-			fault = true;
+			latchFault(kRecoveryFaultController,
+			    kRecoveryReasonEventRing, 0, count);
 			return;
 		}
 		if (count == 0) {
@@ -1275,6 +1419,188 @@ struct Ep0Device {
 			handleEvent(event);
 		}
 		write(kGevntcount, count);
+	}
+
+	void
+	pollWhileFaulted()
+	{
+		const uint32_t count = read(kGevntcount) & 0xffff;
+		if (count == 0) return;
+		if (count > kEventBytes || (count & 3) != 0) {
+			IOLog("NATIVE_USB_RECOVERY: state=event-ring-invalid count=%u\n",
+			    count);
+			return;
+		}
+		syncDma(dma + kEventOffset, kEventBytes, true);
+		for (uint32_t consumed = 0; consumed < count; consumed += 4) {
+			const uint32_t event = *reinterpret_cast<uint32_t *>(
+			    dma + kEventOffset + eventPosition);
+			eventPosition = (eventPosition + 4) % kEventBytes;
+			eventCount++;
+			// Endpoint completions belong to the failed generation. Keep only
+			// device-level disconnect/reset/connect information observable.
+			if ((event & 1U) != 0) handleDeviceEvent(event);
+		}
+		write(kGevntcount, count);
+	}
+
+	bool
+	initializeController(bool recovery, uint32_t attempt)
+	{
+		struct RecoveryGuard {
+			bool &value;
+			explicit RecoveryGuard(bool &flag) : value(flag) { value = true; }
+			~RecoveryGuard() { value = false; }
+		} recoveryGuard(recoveryInProgress);
+		native_usb_status_started = 0U;
+		write(kDevten, 0);
+		write(kDctl, read(kDctl) & ~kDctlRunStop);
+		if (!waitFor(kDsts, kDstsDevctrlhlt, kDstsDevctrlhlt, 500000)) {
+			IOLog("NATIVE_USB_RECOVERY: state=halt-timeout attempt=%u "
+			    "dsts=%08x dctl=%08x\n", attempt, read(kDsts), read(kDctl));
+			return false;
+		}
+		const uint32_t haltedDsts = read(kDsts);
+		write(kDctl, kDctlCsftrst);
+		if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
+			IOLog("NATIVE_USB_RECOVERY: state=reset-timeout attempt=%u "
+			    "dctl=%08x\n", attempt, read(kDctl));
+			return false;
+		}
+		IOSleep(10);
+
+		// Hardware ownership has been withdrawn before any software-visible
+		// TRB/event memory is cleared. The same DMA allocation is then rebuilt
+		// from zero, avoiding reuse of the failed generation's queue entries.
+		fault = false;
+		resetProtocolState();
+		bzero(dma, kDmaBytes);
+		syncDma(dma, kDmaBytes, false);
+		eventPosition = 0;
+
+		uint32_t gctl = read(kGctl);
+		gctl = (gctl & ~kGctlPrtcapdirMask) |
+		    (kGctlPrtcapdirDevice << kGctlPrtcapdirShift);
+		write(kGctl, gctl);
+		if (((read(kGctl) >> kGctlPrtcapdirShift) & 3U) !=
+		    kGctlPrtcapdirDevice) {
+			IOLog("NATIVE_USB_RECOVERY: state=device-mode-failed "
+			    "attempt=%u gctl=%08x\n", attempt, read(kGctl));
+			return false;
+		}
+		IOSleep(10);
+
+		const uint64_t eventPhysical = dmaPhysical + kEventOffset;
+		write(kGevntadrlo, static_cast<uint32_t>(eventPhysical));
+		write(kGevntadrhi, static_cast<uint32_t>(eventPhysical >> 32));
+		write(kGevntsiz, 0x80000000U | kEventBytes);
+		write(kGevntcount, 0);
+		if (read(kGevntadrhi) != static_cast<uint32_t>(eventPhysical >> 32)) {
+			IOLog("NATIVE_USB_RECOVERY: state=event-address-failed "
+			    "attempt=%u\n", attempt);
+			return false;
+		}
+
+		const uint32_t dcfg = read(kDcfg);
+		write(kDcfg, dcfg & ~(3U | (0x7fU << 3)));
+		write(kDalepena, 0);
+		if (!configureEp0() || !armSetup()) {
+			IOLog("NATIVE_USB_RECOVERY: state=ep0-config-failed "
+			    "attempt=%u\n", attempt);
+			return false;
+		}
+
+		const uint32_t hs = read32(qscratch.address, kQscratchHsPhyCtrl);
+		const uint32_t ss = read32(qscratch.address, kQscratchSsPhyCtrl);
+		write32(qscratch.address, kQscratchHsPhyCtrl,
+		    hs | (1U << 20) | (1U << 28));
+		write32(qscratch.address, kQscratchSsPhyCtrl, ss | (1U << 24));
+		write(kDevten, 0x7);
+		write(kDctl, read(kDctl) | kDctlRunStop);
+		if (!waitFor(kDsts, kDstsDevctrlhlt, 0, 500000)) {
+			IOLog("NATIVE_USB_RECOVERY: state=run-timeout attempt=%u "
+			    "dsts=%08x\n", attempt, read(kDsts));
+			return false;
+		}
+
+		native_usb_status_started = 1U;
+		native_usb_status_connected = 0U;
+		native_usb_status_active = 0U;
+		native_usb_status_fault = 0U;
+		fault = false;
+		faultLogged = false;
+		recoveryTerminal = false;
+		IOLog("NATIVE_USB_RECOVERY: build=H854 state=controller-ready recovery=%u "
+		    "attempt=%u halted_dsts=%08x dsts=%08x generation=%u\n",
+		    recovery ? 1U : 0U, attempt, haltedDsts, read(kDsts),
+		    recoveryGeneration);
+		return true;
+	}
+
+	void
+	serviceFault()
+	{
+		if (!fault) return;
+		if (!faultLogged) {
+			IOLog("NATIVE_USB_RECOVERY: state=fault scope=%s reason=%u "
+			    "ep=%u dir=%s event=%08x event_type=%u event_status=%u "
+			    "trb=%08x/%08x/%08x/%08x "
+			    "configured=%u dtr=%u dsts=%08x dctl=%08x\n",
+			    faultScopeName(faultScope), faultReason, faultEndpoint,
+			    endpointDirection(faultEndpoint), faultEvent,
+			    (faultEvent >> 6) & 0xfU, (faultEvent >> 12) & 0xfU,
+			    faultTrb0, faultTrb1, faultTrb2, faultTrb3,
+			    configured ? 1U : 0U, dtr ? 1U : 0U, read(kDsts),
+			    read(kDctl));
+			faultLogged = true;
+		}
+		if (recoveryTerminal) return;
+		const uint64_t now = mach_absolute_time();
+		if (now < recoveryDeadlineTicks) return;
+		if (recoveryAttempts >= kRecoveryMaxAttempts ||
+		    recoveryTotalAttempts >= kRecoveryMaxTotalAttempts) {
+			recoveryTerminal = true;
+			IOLog("NATIVE_USB_RECOVERY: state=terminal attempts=%u "
+			    "failures=%u generation=%u\n", recoveryAttempts,
+			    recoveryFailures, recoveryGeneration);
+			return;
+		}
+
+		const uint32_t attempt = ++recoveryAttempts;
+		recoveryTotalAttempts++;
+		IOLog("NATIVE_USB_RECOVERY: state=attempt attempt=%u scope=%s "
+		    "reason=%u ep=%u generation=%u\n", attempt,
+		    faultScopeName(faultScope), faultReason, faultEndpoint,
+		    recoveryGeneration);
+		fault = false;
+		if (initializeController(true, attempt)) {
+			recoverySuccesses++;
+			recoveryGeneration++;
+			recoveryAttempts = 0;
+			IOLog("NATIVE_USB_RECOVERY: state=success attempt=%u "
+			    "successes=%u failures=%u generation=%u total_attempts=%u\n",
+			    attempt,
+			    recoverySuccesses, recoveryFailures, recoveryGeneration,
+			    recoveryTotalAttempts);
+			return;
+		}
+
+		fault = true;
+		faultLogged = true;
+		recoveryFailures++;
+		if (recoveryAttempts >= kRecoveryMaxAttempts ||
+		    recoveryTotalAttempts >= kRecoveryMaxTotalAttempts) {
+			recoveryTerminal = true;
+			IOLog("NATIVE_USB_RECOVERY: state=terminal attempts=%u "
+			    "failures=%u generation=%u\n", recoveryAttempts,
+			    recoveryFailures, recoveryGeneration);
+		} else {
+			recoveryDeadlineTicks = mach_absolute_time() +
+			    recoveryDelayTicks(recoveryAttempts);
+			IOLog("NATIVE_USB_RECOVERY: state=backoff attempt=%u "
+			    "failures=%u generation=%u\n", recoveryAttempts,
+			    recoveryFailures, recoveryGeneration);
+		}
 	}
 
 	bool
@@ -1311,8 +1637,6 @@ struct Ep0Device {
 			    dmaPhysical, static_cast<uint64_t>(contiguous));
 			return false;
 		}
-		bzero(dma, kDmaBytes);
-		syncDma(dma, kDmaBytes, false);
 		const uint64_t ticks = mach_absolute_time();
 		bootId = static_cast<uint32_t>(ticks) ^
 		    static_cast<uint32_t>(ticks >> 32);
@@ -1321,68 +1645,12 @@ struct Ep0Device {
 		}
 		logCursor = -1;
 
-		write(kDevten, 0);
-		write(kDctl, read(kDctl) & ~kDctlRunStop);
-		if (!waitFor(kDsts, kDstsDevctrlhlt, kDstsDevctrlhlt, 500000)) {
-			IOLog("CHEESEBURGER_USB: controller halt timeout dsts=%08x\n",
-			    read(kDsts));
-			return false;
-		}
-		write(kDctl, kDctlCsftrst);
-		if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
-			IOLog("CHEESEBURGER_USB: controller reset timeout dctl=%08x\n",
-			    read(kDctl));
-			return false;
-		}
-		IOSleep(10);
-		uint32_t gctl = read(kGctl);
-		gctl = (gctl & ~kGctlPrtcapdirMask) |
-		    (kGctlPrtcapdirDevice << kGctlPrtcapdirShift);
-		write(kGctl, gctl);
-		if (((read(kGctl) >> kGctlPrtcapdirShift) & 3U) !=
-		    kGctlPrtcapdirDevice) {
-			IOLog("CHEESEBURGER_USB: device mode set failed gctl=%08x\n",
-			    read(kGctl));
-			return false;
-		}
-		IOLog("CHEESEBURGER_USB: device mode gctl=%08x\n", read(kGctl));
-		IOSleep(10);
-
-		const uint64_t eventPhysical = dmaPhysical + kEventOffset;
-		write(kGevntadrlo, static_cast<uint32_t>(eventPhysical));
-		write(kGevntadrhi, static_cast<uint32_t>(eventPhysical >> 32));
-		write(kGevntsiz, 0x80000000U | kEventBytes);
-		write(kGevntcount, read(kGevntcount) & 0xffff);
-		if (read(kGevntadrhi) != static_cast<uint32_t>(eventPhysical >> 32)) {
-			IOLog("CHEESEBURGER_USB: event address readback failed\n");
-			return false;
-		}
-
-		const uint32_t dcfg = read(kDcfg);
-		write(kDcfg, dcfg & ~(3U | (0x7fU << 3)));
-		write(kDalepena, 0);
-		if (!configureEp0() || !armSetup()) {
-			IOLog("CHEESEBURGER_USB: EP0 configuration failed\n");
-			return false;
-		}
-
-		const uint32_t hs = read32(qscratch.address, kQscratchHsPhyCtrl);
-		const uint32_t ss = read32(qscratch.address, kQscratchSsPhyCtrl);
-		write32(qscratch.address, kQscratchHsPhyCtrl,
-		    hs | (1U << 20) | (1U << 28));
-		write32(qscratch.address, kQscratchSsPhyCtrl, ss | (1U << 24));
-		write(kDevten, 0x7);
-		write(kDctl, read(kDctl) | kDctlRunStop);
-		if (!waitFor(kDsts, kDstsDevctrlhlt, 0, 500000)) {
-			IOLog("CHEESEBURGER_USB: controller run timeout dsts=%08x\n",
-			    read(kDsts));
-			return false;
-		}
+		if (!initializeController(false, 0)) return false;
 		IOLog("CHEESEBURGER_USB: EP0 running dma=%llx low=%u dsts=%08x "
 		    "qscratch_hs=%08x\n", dmaPhysical, lowDma ? 1U : 0U,
 		    read(kDsts), read32(qscratch.address, kQscratchHsPhyCtrl));
-		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm boot=%08x\n", bootId);
-		native_usb_status_started = 1U;
+		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H854_USB_RECOVERY boot=%08x\n",
+		    bootId);
 		return true;
 	}
 
@@ -1390,7 +1658,13 @@ struct Ep0Device {
 	run()
 	{
 		uint32_t summaryTicks = 0;
-		while (!fault) {
+		for (;;) {
+			if (fault) {
+				serviceFault();
+				if (fault) pollWhileFaulted();
+				IOSleep(1);
+				continue;
+			}
 			poll();
 			transmit();
 			// H410: streaming is healthy only when real Bulk-IN log frames
@@ -1431,12 +1705,6 @@ struct Ep0Device {
 			}
 			IOSleep(1);
 		}
-		native_usb_status_fault = 1U;
-		native_usb_status_connected = 0U;
-		native_usb_status_active = 0U;
-		IOLog("CHEESEBURGER_USB: EP0 fault event=%u setup=%u dsts=%08x "
-		    "devten=%08x\n", eventCount, setupCount, read(kDsts),
-		    read(kDevten));
 	}
 };
 
