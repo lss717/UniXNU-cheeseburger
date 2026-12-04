@@ -172,12 +172,12 @@ kernel_args = [
   "h109-tick=0",
 ]
 
-# H844r-H859 bring-up baseline. The payload builder rejects a kernel or
+# H844r-H860 bring-up baseline. The payload builder rejects a kernel or
 # command line that does not reproduce this measured 8-core/HID layout.
-required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H857_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1 }
+required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H857_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1, NATIVE_H860_BACKBOARD_OVERLAY = 1 }
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "78c6a4607db83c4d01df94038fa59b72c9f4a85f334a325c5376d7d650e08fae"
-kernel_segments_sha256 = "1ecd7d2a3796e81bb8afa6e96403507918b7282496e485a466b62cc46ccad95b"
+kernel_segments_sha256 = "d154848610c709eb1d46744a3821f5ff1641ef8da714a69f0bc1f62b1d23b59e"
 # H859 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
