@@ -178,7 +178,7 @@ required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDr
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "78c6a4607db83c4d01df94038fa59b72c9f4a85f334a325c5376d7d650e08fae"
 kernel_segments_sha256 = "36a96c5f1ece5e425db509b8230fe6f9f7a92879b22da18456c877bc51010ffe"
-kernel_fat_offset = "0x193c00"
+kernel_fat_offset = "0x192c00"
 kernel_fat_residue = "0xc00"
 
 # Extra action entries appended after the kernel entry. The UniXNU UI already
