@@ -174,7 +174,7 @@ kernel_args = [
 
 # H844r/H845r bring-up baseline. The payload builder rejects a kernel or
 # command line that does not reproduce this measured 8-core/HID layout.
-required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4 }
+required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H846_XPC_FORMAT_DIAG = 1 }
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "78c6a4607db83c4d01df94038fa59b72c9f4a85f334a325c5376d7d650e08fae"
 kernel_segments_sha256 = "eac846195f11ccfbde2137e2c5f4924f3126c9fee7c5e795a674e386c694f93f"
