@@ -39,6 +39,18 @@ volatile uint32_t native_usb_status_fault = 0;
 // consumes this single snapshot so independent volatile reads cannot expose an
 // impossible terminal combination such as connected=1/fault=1.
 volatile uint32_t native_usb_status_state = 0;
+// H856: recovery events occur near USB enumeration, then the high-rate kernel
+// log can evict NATIVE_USB_RECOVERY lines long before the persistent ring is
+// read. Keep the last recovery decision in low-rate status fields instead of
+// adding another kernel worker or hot-path log.
+volatile uint32_t native_usb_recovery_stage = 0;
+volatile uint32_t native_usb_recovery_attempt = 0;
+volatile uint32_t native_usb_recovery_total = 0;
+volatile uint32_t native_usb_recovery_failures = 0;
+volatile uint32_t native_usb_recovery_generation = 0;
+volatile uint32_t native_usb_recovery_gctl = 0;
+volatile uint32_t native_usb_recovery_dsts = 0;
+volatile uint32_t native_usb_recovery_dctl = 0;
 volatile uint32_t native_usb_status_tx_completions = 0;
 volatile uint64_t native_usb_status_tx_bytes = 0;
 volatile uint64_t native_usb_status_last_complete_ticks = 0;
@@ -163,6 +175,24 @@ constexpr uint32_t kRecoveryMaxTotalAttempts = 12;
 constexpr uint64_t kRecoveryInitialDelayTicks = 250ULL * 19200000ULL / 1000ULL;
 constexpr uint64_t kRecoverySecondDelayTicks = 1000ULL * 19200000ULL / 1000ULL;
 constexpr uint64_t kRecoveryThirdDelayTicks = 2000ULL * 19200000ULL / 1000ULL;
+
+enum RecoveryTraceStage : uint32_t {
+	kRecoveryTraceNone = 0,
+	kRecoveryTraceFault = 1,
+	kRecoveryTraceStop = 2,
+	kRecoveryTraceRunStopStuck = 3,
+	kRecoveryTraceCoreResetTimeout = 4,
+	kRecoveryTraceCoreResetOk = 5,
+	kRecoveryTraceCsftResetTimeout = 6,
+	kRecoveryTraceDeviceModeFailed = 7,
+	kRecoveryTraceEventAddressFailed = 8,
+	kRecoveryTraceEp0ConfigFailed = 9,
+	kRecoveryTraceRunTimeout = 10,
+	kRecoveryTraceControllerReady = 11,
+	kRecoveryTraceSuccess = 12,
+	kRecoveryTraceTerminal = 13,
+	kRecoveryTraceRearmed = 14,
+};
 
 enum RecoveryFaultScope : uint32_t {
 	kRecoveryFaultNone = 0,
@@ -619,10 +649,33 @@ struct Ep0Device {
 	{
 		uint32_t state = 0;
 		if (native_usb_status_started) state |= 1U << 0;
-		if (native_usb_status_connected) state |= 1U << 1;
-		if (native_usb_status_active) state |= 1U << 2;
 		if (native_usb_status_fault) state |= 1U << 3;
+		// A latched fault overrides transport state. This also makes the
+		// snapshot self-consistent if a caller observes a transient update
+		// between the individual compatibility variables below.
+		if (!native_usb_status_fault) {
+			if (native_usb_status_connected) state |= 1U << 1;
+			if (native_usb_status_active) state |= 1U << 2;
+		}
 		__atomic_store_n(&native_usb_status_state, state, __ATOMIC_RELEASE);
+	}
+
+	void
+	publishRecoveryTrace(uint32_t stage, uint32_t attempt, uint32_t gctl,
+	    uint32_t dsts, uint32_t dctl)
+	{
+		__atomic_store_n(&native_usb_recovery_attempt, attempt,
+		    __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_total, recoveryTotalAttempts,
+		    __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_failures, recoveryFailures,
+		    __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_generation, recoveryGeneration,
+		    __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_gctl, gctl, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_dsts, dsts, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_dctl, dctl, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_recovery_stage, stage, __ATOMIC_RELEASE);
 	}
 
 	void
@@ -649,6 +702,8 @@ struct Ep0Device {
 		__atomic_store_n(&native_usb_status_connected, 0U, __ATOMIC_RELEASE);
 		__atomic_store_n(&native_usb_status_active, 0U, __ATOMIC_RELEASE);
 		publishStatusSnapshot();
+		publishRecoveryTrace(kRecoveryTraceFault, 0, read(kGctl),
+		    read(kDsts), read(kDctl));
 	}
 
 	void
@@ -690,6 +745,8 @@ struct Ep0Device {
 		recoveryAttempts = 0;
 		recoveryTerminal = false;
 		recoveryDeadlineTicks = mach_absolute_time() + recoveryDelayTicks(0);
+		publishRecoveryTrace(kRecoveryTraceRearmed, 0, read(kGctl),
+		    read(kDsts), read(kDctl));
 		IOLog("NATIVE_USB_RECOVERY: state=rearmed trigger=%s generation=%u\n",
 		    trigger, recoveryGeneration);
 	}
@@ -1482,12 +1539,16 @@ struct Ep0Device {
 		    kDstsDevctrlhlt, 500000);
 		const uint32_t stopDsts = read(kDsts);
 		const uint32_t stopDctl = read(kDctl);
+		publishRecoveryTrace(kRecoveryTraceStop, attempt, read(kGctl),
+		    stopDsts, stopDctl);
 		bool usedCoreReset = false;
 		if (!stoppedCleanly) {
 			IOLog("NATIVE_USB_RECOVERY: state=halt-timeout attempt=%u "
 			    "dsts=%08x dctl=%08x escalate=GCTL_CORESOFTRESET\n",
 			    attempt, stopDsts, stopDctl);
 			if ((stopDctl & kDctlRunStop) != 0) {
+				publishRecoveryTrace(kRecoveryTraceRunStopStuck, attempt,
+				    read(kGctl), stopDsts, stopDctl);
 				IOLog("NATIVE_USB_RECOVERY: state=runstop-stuck attempt=%u "
 				    "dctl=%08x\n", attempt, stopDctl);
 				return false;
@@ -1495,11 +1556,15 @@ struct Ep0Device {
 			const uint32_t stopGctl = read(kGctl);
 			write(kGctl, stopGctl | kGctlCoreSoftReset);
 			if (!waitFor(kGctl, kGctlCoreSoftReset, 0, 500000)) {
+				publishRecoveryTrace(kRecoveryTraceCoreResetTimeout, attempt,
+				    read(kGctl), read(kDsts), read(kDctl));
 				IOLog("NATIVE_USB_RECOVERY: state=core-reset-timeout "
 				    "attempt=%u gctl=%08x\n", attempt, read(kGctl));
 				return false;
 			}
 			usedCoreReset = true;
+			publishRecoveryTrace(kRecoveryTraceCoreResetOk, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=core-reset-ok attempt=%u "
 			    "gctl=%08x\n", attempt, read(kGctl));
 		}
@@ -1507,6 +1572,8 @@ struct Ep0Device {
 		if (!usedCoreReset) {
 			write(kDctl, kDctlCsftrst);
 			if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
+				publishRecoveryTrace(kRecoveryTraceCsftResetTimeout, attempt,
+				    read(kGctl), read(kDsts), read(kDctl));
 				IOLog("NATIVE_USB_RECOVERY: state=reset-timeout attempt=%u "
 				    "dctl=%08x\n", attempt, read(kDctl));
 				return false;
@@ -1529,6 +1596,8 @@ struct Ep0Device {
 		write(kGctl, gctl);
 		if (((read(kGctl) >> kGctlPrtcapdirShift) & 3U) !=
 		    kGctlPrtcapdirDevice) {
+			publishRecoveryTrace(kRecoveryTraceDeviceModeFailed, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=device-mode-failed "
 			    "attempt=%u gctl=%08x\n", attempt, read(kGctl));
 			return false;
@@ -1541,6 +1610,8 @@ struct Ep0Device {
 		write(kGevntsiz, 0x80000000U | kEventBytes);
 		write(kGevntcount, 0);
 		if (read(kGevntadrhi) != static_cast<uint32_t>(eventPhysical >> 32)) {
+			publishRecoveryTrace(kRecoveryTraceEventAddressFailed, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=event-address-failed "
 			    "attempt=%u\n", attempt);
 			return false;
@@ -1550,6 +1621,8 @@ struct Ep0Device {
 		write(kDcfg, dcfg & ~(3U | (0x7fU << 3)));
 		write(kDalepena, 0);
 		if (!configureEp0() || !armSetup()) {
+			publishRecoveryTrace(kRecoveryTraceEp0ConfigFailed, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=ep0-config-failed "
 			    "attempt=%u\n", attempt);
 			return false;
@@ -1563,6 +1636,8 @@ struct Ep0Device {
 		write(kDevten, 0x7);
 		write(kDctl, read(kDctl) | kDctlRunStop);
 		if (!waitFor(kDsts, kDstsDevctrlhlt, 0, 500000)) {
+			publishRecoveryTrace(kRecoveryTraceRunTimeout, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=run-timeout attempt=%u "
 			    "dsts=%08x\n", attempt, read(kDsts));
 			return false;
@@ -1573,10 +1648,12 @@ struct Ep0Device {
 		__atomic_store_n(&native_usb_status_active, 0U, __ATOMIC_RELEASE);
 		__atomic_store_n(&native_usb_status_fault, 0U, __ATOMIC_RELEASE);
 		publishStatusSnapshot();
+		publishRecoveryTrace(kRecoveryTraceControllerReady, attempt,
+		    read(kGctl), read(kDsts), read(kDctl));
 		fault = false;
 		faultLogged = false;
 		recoveryTerminal = false;
-		IOLog("NATIVE_USB_RECOVERY: build=H855 state=controller-ready recovery=%u "
+		IOLog("NATIVE_USB_RECOVERY: build=H856 state=controller-ready recovery=%u "
 		    "attempt=%u halted_dsts=%08x dsts=%08x generation=%u\n",
 		    recovery ? 1U : 0U, attempt, haltedDsts, read(kDsts),
 		    recoveryGeneration);
@@ -1606,6 +1683,8 @@ struct Ep0Device {
 		if (recoveryAttempts >= kRecoveryMaxAttempts ||
 		    recoveryTotalAttempts >= kRecoveryMaxTotalAttempts) {
 			recoveryTerminal = true;
+			publishRecoveryTrace(kRecoveryTraceTerminal, recoveryAttempts,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=terminal attempts=%u "
 			    "failures=%u generation=%u\n", recoveryAttempts,
 			    recoveryFailures, recoveryGeneration);
@@ -1623,6 +1702,8 @@ struct Ep0Device {
 			recoverySuccesses++;
 			recoveryGeneration++;
 			recoveryAttempts = 0;
+			publishRecoveryTrace(kRecoveryTraceSuccess, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=success attempt=%u "
 			    "successes=%u failures=%u generation=%u total_attempts=%u\n",
 			    attempt,
@@ -1637,6 +1718,8 @@ struct Ep0Device {
 		if (recoveryAttempts >= kRecoveryMaxAttempts ||
 		    recoveryTotalAttempts >= kRecoveryMaxTotalAttempts) {
 			recoveryTerminal = true;
+			publishRecoveryTrace(kRecoveryTraceTerminal, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
 			IOLog("NATIVE_USB_RECOVERY: state=terminal attempts=%u "
 			    "failures=%u generation=%u\n", recoveryAttempts,
 			    recoveryFailures, recoveryGeneration);
@@ -1695,7 +1778,7 @@ struct Ep0Device {
 		IOLog("CHEESEBURGER_USB: EP0 running dma=%llx low=%u dsts=%08x "
 		    "qscratch_hs=%08x\n", dmaPhysical, lowDma ? 1U : 0U,
 		    read(kDsts), read32(qscratch.address, kQscratchHsPhyCtrl));
-		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H855_USB_RECOVERY boot=%08x\n",
+		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H856_USB_RECOVERY boot=%08x\n",
 		    bootId);
 		return true;
 	}
