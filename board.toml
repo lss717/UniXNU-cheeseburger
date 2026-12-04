@@ -177,7 +177,7 @@ kernel_args = [
 required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H855_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1 }
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "78c6a4607db83c4d01df94038fa59b72c9f4a85f334a325c5376d7d650e08fae"
-kernel_segments_sha256 = "951ab6f6317fa0430d61bd03d2e5e174e8fb2b157a06b372af0050adb85129c8"
+kernel_segments_sha256 = "44985b527724e459cf0482f703d12bf9da78da4cd78fe48d590a4d8096321680"
 kernel_fat_offset = "0x192c00"
 kernel_fat_residue = "0xc00"
 
