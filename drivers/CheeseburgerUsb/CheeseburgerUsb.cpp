@@ -35,6 +35,10 @@ volatile uint32_t native_usb_status_started = 0;
 volatile uint32_t native_usb_status_connected = 0;
 volatile uint32_t native_usb_status_active = 0;
 volatile uint32_t native_usb_status_fault = 0;
+// Bit order: started=0, connected=1, active=2, fault=3. The status reporter
+// consumes this single snapshot so independent volatile reads cannot expose an
+// impossible terminal combination such as connected=1/fault=1.
+volatile uint32_t native_usb_status_state = 0;
 volatile uint32_t native_usb_status_tx_completions = 0;
 volatile uint64_t native_usb_status_tx_bytes = 0;
 volatile uint64_t native_usb_status_last_complete_ticks = 0;
@@ -72,6 +76,7 @@ constexpr uint32_t kRx1Usb2Clkref = 0x88014;
 
 constexpr uint32_t kGsnpsid = 0xc120;
 constexpr uint32_t kGctl = 0xc110;
+constexpr uint32_t kGctlCoreSoftReset = 1U << 11;
 constexpr uint32_t kGsts = 0xc118;
 constexpr uint32_t kGhwparams0 = 0xc140;
 constexpr uint32_t kGhwparams2 = 0xc148;
@@ -610,6 +615,17 @@ struct Ep0Device {
 	}
 
 	void
+	publishStatusSnapshot()
+	{
+		uint32_t state = 0;
+		if (native_usb_status_started) state |= 1U << 0;
+		if (native_usb_status_connected) state |= 1U << 1;
+		if (native_usb_status_active) state |= 1U << 2;
+		if (native_usb_status_fault) state |= 1U << 3;
+		__atomic_store_n(&native_usb_status_state, state, __ATOMIC_RELEASE);
+	}
+
+	void
 	latchFault(RecoveryFaultScope scope, uint32_t reason, uint32_t endpoint,
 	    uint32_t event = 0, uint32_t trb0 = 0, uint32_t trb1 = 0,
 	    uint32_t trb2 = 0, uint32_t trb3 = 0)
@@ -629,9 +645,10 @@ struct Ep0Device {
 		faultTrb3 = trb3;
 		recoveryAttempts = 0;
 		recoveryDeadlineTicks = mach_absolute_time() + recoveryDelayTicks(0);
-		native_usb_status_fault = 1U;
-		native_usb_status_connected = 0U;
-		native_usb_status_active = 0U;
+		__atomic_store_n(&native_usb_status_fault, 1U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_connected, 0U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_active, 0U, __ATOMIC_RELEASE);
+		publishStatusSnapshot();
 	}
 
 	void
@@ -654,8 +671,9 @@ struct Ep0Device {
 		rebootArmed = false;
 		rebootRequestId = 0;
 		__atomic_store_n(&native_usb_reboot_requested, 0U, __ATOMIC_RELEASE);
-		native_usb_status_connected = 0U;
-		native_usb_status_active = 0U;
+		__atomic_store_n(&native_usb_status_connected, 0U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_active, 0U, __ATOMIC_RELEASE);
+		publishStatusSnapshot();
 	}
 
 	void
@@ -1111,16 +1129,20 @@ struct Ep0Device {
 				} else {
 					configured = true;
 					dtr = false;
-					native_usb_status_connected =
-					    dataEndpoints ? 1U : 0U;
+					__atomic_store_n(&native_usb_status_connected,
+					    dataEndpoints ? 1U : 0U, __ATOMIC_RELEASE);
+					publishStatusSnapshot();
 					IOLog("CHEESEBURGER_USB: host configured CDC ACM device\n");
 				}
 			} else {
 				configured = false;
 				dataEndpoints = false;
 				dtr = false;
-				native_usb_status_connected = 0U;
-				native_usb_status_active = 0U;
+				__atomic_store_n(&native_usb_status_connected, 0U,
+				    __ATOMIC_RELEASE);
+				__atomic_store_n(&native_usb_status_active, 0U,
+				    __ATOMIC_RELEASE);
+				publishStatusSnapshot();
 			}
 		} else if ((requestType & 0x60) == 0 && request == 8) {
 			data[0] = configured ? 1 : 0;
@@ -1452,20 +1474,43 @@ struct Ep0Device {
 			explicit RecoveryGuard(bool &flag) : value(flag) { value = true; }
 			~RecoveryGuard() { value = false; }
 		} recoveryGuard(recoveryInProgress);
-		native_usb_status_started = 0U;
+		__atomic_store_n(&native_usb_status_started, 0U, __ATOMIC_RELEASE);
+		publishStatusSnapshot();
 		write(kDevten, 0);
 		write(kDctl, read(kDctl) & ~kDctlRunStop);
-		if (!waitFor(kDsts, kDstsDevctrlhlt, kDstsDevctrlhlt, 500000)) {
+		const bool stoppedCleanly = waitFor(kDsts, kDstsDevctrlhlt,
+		    kDstsDevctrlhlt, 500000);
+		const uint32_t stopDsts = read(kDsts);
+		const uint32_t stopDctl = read(kDctl);
+		bool usedCoreReset = false;
+		if (!stoppedCleanly) {
 			IOLog("NATIVE_USB_RECOVERY: state=halt-timeout attempt=%u "
-			    "dsts=%08x dctl=%08x\n", attempt, read(kDsts), read(kDctl));
-			return false;
+			    "dsts=%08x dctl=%08x escalate=GCTL_CORESOFTRESET\n",
+			    attempt, stopDsts, stopDctl);
+			if ((stopDctl & kDctlRunStop) != 0) {
+				IOLog("NATIVE_USB_RECOVERY: state=runstop-stuck attempt=%u "
+				    "dctl=%08x\n", attempt, stopDctl);
+				return false;
+			}
+			const uint32_t stopGctl = read(kGctl);
+			write(kGctl, stopGctl | kGctlCoreSoftReset);
+			if (!waitFor(kGctl, kGctlCoreSoftReset, 0, 500000)) {
+				IOLog("NATIVE_USB_RECOVERY: state=core-reset-timeout "
+				    "attempt=%u gctl=%08x\n", attempt, read(kGctl));
+				return false;
+			}
+			usedCoreReset = true;
+			IOLog("NATIVE_USB_RECOVERY: state=core-reset-ok attempt=%u "
+			    "gctl=%08x\n", attempt, read(kGctl));
 		}
-		const uint32_t haltedDsts = read(kDsts);
-		write(kDctl, kDctlCsftrst);
-		if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
-			IOLog("NATIVE_USB_RECOVERY: state=reset-timeout attempt=%u "
-			    "dctl=%08x\n", attempt, read(kDctl));
-			return false;
+		const uint32_t haltedDsts = stopDsts;
+		if (!usedCoreReset) {
+			write(kDctl, kDctlCsftrst);
+			if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
+				IOLog("NATIVE_USB_RECOVERY: state=reset-timeout attempt=%u "
+				    "dctl=%08x\n", attempt, read(kDctl));
+				return false;
+			}
 		}
 		IOSleep(10);
 
@@ -1523,14 +1568,15 @@ struct Ep0Device {
 			return false;
 		}
 
-		native_usb_status_started = 1U;
-		native_usb_status_connected = 0U;
-		native_usb_status_active = 0U;
-		native_usb_status_fault = 0U;
+		__atomic_store_n(&native_usb_status_started, 1U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_connected, 0U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_active, 0U, __ATOMIC_RELEASE);
+		__atomic_store_n(&native_usb_status_fault, 0U, __ATOMIC_RELEASE);
+		publishStatusSnapshot();
 		fault = false;
 		faultLogged = false;
 		recoveryTerminal = false;
-		IOLog("NATIVE_USB_RECOVERY: build=H854 state=controller-ready recovery=%u "
+		IOLog("NATIVE_USB_RECOVERY: build=H855 state=controller-ready recovery=%u "
 		    "attempt=%u halted_dsts=%08x dsts=%08x generation=%u\n",
 		    recovery ? 1U : 0U, attempt, haltedDsts, read(kDsts),
 		    recoveryGeneration);
@@ -1649,7 +1695,7 @@ struct Ep0Device {
 		IOLog("CHEESEBURGER_USB: EP0 running dma=%llx low=%u dsts=%08x "
 		    "qscratch_hs=%08x\n", dmaPhysical, lowDma ? 1U : 0U,
 		    read(kDsts), read32(qscratch.address, kQscratchHsPhyCtrl));
-		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H854_USB_RECOVERY boot=%08x\n",
+		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H855_USB_RECOVERY boot=%08x\n",
 		    bootId);
 		return true;
 	}
@@ -1673,11 +1719,14 @@ struct Ep0Device {
 			    native_usb_status_last_complete_ticks;
 			const uint32_t connected =
 			    (configured && dataEndpoints) ? 1U : 0U;
-			native_usb_status_connected = connected;
+			__atomic_store_n(&native_usb_status_connected, connected,
+			    __ATOMIC_RELEASE);
 			const bool fresh = connected && lastComplete != 0 &&
 			    mach_absolute_time() - lastComplete <
 			    kStatusActiveHoldTicks;
-			native_usb_status_active = fresh ? 1U : 0U;
+			__atomic_store_n(&native_usb_status_active, fresh ? 1U : 0U,
+			    __ATOMIC_RELEASE);
+			publishStatusSnapshot();
 			if (rebootAckSubmitted && !rebootArmed) {
 				const bool acked = native_usb_status_tx_completions >
 				    rebootAckCompletions;
