@@ -88,7 +88,6 @@ constexpr uint32_t kRx1Usb2Clkref = 0x88014;
 
 constexpr uint32_t kGsnpsid = 0xc120;
 constexpr uint32_t kGctl = 0xc110;
-constexpr uint32_t kGctlCoreSoftReset = 1U << 11;
 constexpr uint32_t kGsts = 0xc118;
 constexpr uint32_t kGhwparams0 = 0xc140;
 constexpr uint32_t kGhwparams2 = 0xc148;
@@ -192,6 +191,7 @@ enum RecoveryTraceStage : uint32_t {
 	kRecoveryTraceSuccess = 12,
 	kRecoveryTraceTerminal = 13,
 	kRecoveryTraceRearmed = 14,
+	kRecoveryTraceDeviceResetOk = 15,
 };
 
 enum RecoveryFaultScope : uint32_t {
@@ -1541,10 +1541,9 @@ struct Ep0Device {
 		const uint32_t stopDctl = read(kDctl);
 		publishRecoveryTrace(kRecoveryTraceStop, attempt, read(kGctl),
 		    stopDsts, stopDctl);
-		bool usedCoreReset = false;
 		if (!stoppedCleanly) {
 			IOLog("NATIVE_USB_RECOVERY: state=halt-timeout attempt=%u "
-			    "dsts=%08x dctl=%08x escalate=GCTL_CORESOFTRESET\n",
+			    "dsts=%08x dctl=%08x fallback=DCTL_CSFTRST\n",
 			    attempt, stopDsts, stopDctl);
 			if ((stopDctl & kDctlRunStop) != 0) {
 				publishRecoveryTrace(kRecoveryTraceRunStopStuck, attempt,
@@ -1553,33 +1552,26 @@ struct Ep0Device {
 				    "dctl=%08x\n", attempt, stopDctl);
 				return false;
 			}
-			const uint32_t stopGctl = read(kGctl);
-			write(kGctl, stopGctl | kGctlCoreSoftReset);
-			if (!waitFor(kGctl, kGctlCoreSoftReset, 0, 500000)) {
-				publishRecoveryTrace(kRecoveryTraceCoreResetTimeout, attempt,
-				    read(kGctl), read(kDsts), read(kDctl));
-				IOLog("NATIVE_USB_RECOVERY: state=core-reset-timeout "
-				    "attempt=%u gctl=%08x\n", attempt, read(kGctl));
-				return false;
-			}
-			usedCoreReset = true;
-			publishRecoveryTrace(kRecoveryTraceCoreResetOk, attempt,
-			    read(kGctl), read(kDsts), read(kDctl));
-			IOLog("NATIVE_USB_RECOVERY: state=core-reset-ok attempt=%u "
-			    "gctl=%08x\n", attempt, read(kGctl));
 		}
 		const uint32_t haltedDsts = stopDsts;
-		if (!usedCoreReset) {
-			write(kDctl, kDctlCsftrst);
-			if (!waitFor(kDctl, kDctlCsftrst, 0, 500000)) {
-				publishRecoveryTrace(kRecoveryTraceCsftResetTimeout, attempt,
-				    read(kGctl), read(kDsts), read(kDctl));
-				IOLog("NATIVE_USB_RECOVERY: state=reset-timeout attempt=%u "
-				    "dctl=%08x\n", attempt, read(kDctl));
-				return false;
-			}
+		// Linux's DWC3 core-soft-reset sequence clears RUN_STOP, asserts
+		// DCTL.CSFTRST and waits for CSftRst to self-clear. H856 proved that
+		// DSTS.DEVCTRLHLT and GCTL.CORESOFTRESET can both remain stuck on this
+		// controller. Use the device-side reset without clearing DMA until it
+		// confirms completion.
+		write(kDctl, (read(kDctl) & ~kDctlRunStop) | kDctlCsftrst);
+		if (!waitFor(kDctl, kDctlCsftrst, 0, 1000000)) {
+			publishRecoveryTrace(kRecoveryTraceCsftResetTimeout, attempt,
+			    read(kGctl), read(kDsts), read(kDctl));
+			IOLog("NATIVE_USB_RECOVERY: state=device-reset-timeout attempt=%u "
+			    "dctl=%08x\n", attempt, read(kDctl));
+			return false;
 		}
-		IOSleep(10);
+		publishRecoveryTrace(kRecoveryTraceDeviceResetOk, attempt,
+		    read(kGctl), read(kDsts), read(kDctl));
+		IOLog("NATIVE_USB_RECOVERY: state=device-reset-ok attempt=%u "
+		    "dctl=%08x\n", attempt, read(kDctl));
+		IOSleep(50);
 
 		// Hardware ownership has been withdrawn before any software-visible
 		// TRB/event memory is cleared. The same DMA allocation is then rebuilt
@@ -1653,7 +1645,7 @@ struct Ep0Device {
 		fault = false;
 		faultLogged = false;
 		recoveryTerminal = false;
-		IOLog("NATIVE_USB_RECOVERY: build=H856 state=controller-ready recovery=%u "
+		IOLog("NATIVE_USB_RECOVERY: build=H857 state=controller-ready recovery=%u "
 		    "attempt=%u halted_dsts=%08x dsts=%08x generation=%u\n",
 		    recovery ? 1U : 0U, attempt, haltedDsts, read(kDsts),
 		    recoveryGeneration);
@@ -1778,7 +1770,7 @@ struct Ep0Device {
 		IOLog("CHEESEBURGER_USB: EP0 running dma=%llx low=%u dsts=%08x "
 		    "qscratch_hs=%08x\n", dmaPhysical, lowDma ? 1U : 0U,
 		    read(kDsts), read32(qscratch.address, kQscratchHsPhyCtrl));
-		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H856_USB_RECOVERY boot=%08x\n",
+		IOLog("CHEESEBURGER_USB: build=H410 cdc-acm H857_USB_RECOVERY boot=%08x\n",
 		    bootId);
 		return true;
 	}
