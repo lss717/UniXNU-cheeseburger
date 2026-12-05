@@ -8,6 +8,7 @@ current prelinked ApplePMGR vtable.
 """
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -93,8 +94,18 @@ bindings = {name: value + delta for name, value in reference.items()}
 # current pointers from the prelinked kernel rather than fabricating them.
 sys.path.insert(0, str(ROOT / 'kits/NativePrelink'))
 import native_prelink as np  # noqa: E402
-kernel_path = ROOT.parent / 'kernel/kernel.macho'
+reference_kernel = os.environ.get('SHENG_PMGR_REFERENCE_KERNEL')
+reference_sha256 = os.environ.get('SHENG_PMGR_REFERENCE_SHA256')
+if reference_kernel:
+    if not reference_sha256:
+        raise SystemExit('SHENG_PMGR_REFERENCE_SHA256 is required with SHENG_PMGR_REFERENCE_KERNEL')
+    kernel_path = Path(reference_kernel)
+else:
+    kernel_path = ROOT.parent / 'kernel/kernel.macho'
 image_data = kernel_path.read_bytes()
+reference_kernel_sha256 = hashlib.sha256(image_data).hexdigest()
+if reference_sha256 and reference_kernel_sha256 != reference_sha256.lower():
+    raise SystemExit(f'PMGR reference kernel SHA-256 mismatch: {reference_kernel_sha256}')
 image = np.macho(image_data)
 vtable_slot = bindings['__ZTV9ApplePMGR'] + 16
 for name, slot in (('__ZN9ApplePMGR7readAonEv', 320), ('__ZN9ApplePMGR8writeAonEy', 321)):
@@ -115,6 +126,7 @@ archive.unlink(missing_ok=True)
 subprocess.run(['xcrun', 'ar', 'rcs', str(archive), str(pmgr_late), str(glue), str(binding_object)], check=True)
 report = dict(result='SHENG_PMGR_RUNTIME_BUILD_PASS',
               archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+              reference_kernel_sha256=reference_kernel_sha256,
               source_sha256=hashlib.sha256(pmgr_source.read_bytes()).hexdigest(),
               bindings={name: hex(value) for name, value in bindings.items()},
               reference_slide=-0xc2d000, board_slide=0x5000000, hardware_tested=False)
