@@ -178,7 +178,11 @@ required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDr
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "78c6a4607db83c4d01df94038fa59b72c9f4a85f334a325c5376d7d650e08fae"
 allowed_kernel_arg_additions = ["-ov"]
-kernel_segments_sha256 = "d154848610c709eb1d46744a3821f5ff1641ef8da714a69f0bc1f62b1d23b59e"
+# H863 adds one bounded dispatch-marker string/expression. All 17 loaded
+# segments retain their H862 vmaddr/vmsize/fileoff/filesize and the 18th
+# __LINKEDIT keeps the same address, size and file offset; only its file-backed
+# size changes by -192 bytes in the same 52,834,304-byte kernel image.
+kernel_segments_sha256 = "1ecd7d2a3796e81bb8afa6e96403507918b7282496e485a466b62cc46ccad95b"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
