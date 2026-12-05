@@ -184,7 +184,7 @@ allowed_kernel_arg_additions = ["-ov"]
 # H868 adds bounded start/provider and corner-draw counters while retaining 18
 # segments and the real runtime PMGR. The complete newly linked layout is
 # versioned rather than admitting an unchecked text/data offset change.
-kernel_segments_sha256 = "14c59ffbb5fc9d32f38339b1d42cf7f4bb09d1328e547647347902ab3ec46ff3"
+kernel_segments_sha256 = "ca62165bb3dd11d5e7de5eb0cea561892814b86a7236c6e64c8b416e2ffe20d1"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
