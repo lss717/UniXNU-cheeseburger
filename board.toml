@@ -182,7 +182,7 @@ allowed_kernel_arg_additions = ["-ov"]
 # segments retain their H862 vmaddr/vmsize/fileoff/filesize and the 18th
 # __LINKEDIT keeps the same address, size and file offset; only its file-backed
 # size changes by -192 bytes in the same 52,834,304-byte kernel image.
-kernel_segments_sha256 = "1ecd7d2a3796e81bb8afa6e96403507918b7282496e485a466b62cc46ccad95b"
+kernel_segments_sha256 = "d006968f12548f847821e9193595f16e1131e0311aa1a7359288d1b0071681a8"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
