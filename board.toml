@@ -178,18 +178,18 @@ kernel_args = [
   "sheng-fb-scan=1",
 ]
 
-# H844r-H874 bring-up baseline. The payload builder rejects a kernel or
-# command line that does not reproduce this measured 8-core/HID layout. H874
-# retains the memory-only CDC exporter and RR/IPI diagnostics, and adds one
-# bounded source/copy-target coordinate probe without changing display writes.
-required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H857_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1, NATIVE_H860_BACKBOARD_OVERLAY = 1, NATIVE_H861_BACKBOARD_OVERLAY = 1, NATIVE_H862_OVERLAY_STATE = 1, NATIVE_H863_DISPATCH = 1, NATIVE_H864_DEBUGGER = 1, NATIVE_H865_LOCK_TIMEOUT = 1, NATIVE_H873_RR_WAIT = 2, NATIVE_H874_TARGET_PROBE = 1, NATIVE_H874_TARGET_POINT = 1, "native-panel-bars" = 1, sheng_pmgr_run = 1, NATIVE_H868_START_STATUS = 1, NATIVE_H868_PATTERN_STATUS = 1, NATIVE_H869_PROBE_STATUS = 1, NATIVE_H872_FRAME_EXPORT = 1, NATIVE_H872_FRAME_HEADER = 1, NATIVE_H872_FRAME_DATA = 1, NATIVE_H872_FRAME_END = 1 }
+# H844r-H875 bring-up baseline. The payload builder rejects a kernel or
+# command line that does not reproduce this measured 8-core/HID layout. H875
+# retains the manual capture and RR/IPI diagnostics and adds bounded evidence
+# for the target CPU's SIGPast delivery and AST-consumption boundary.
+required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H857_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1, NATIVE_H860_BACKBOARD_OVERLAY = 1, NATIVE_H861_BACKBOARD_OVERLAY = 1, NATIVE_H862_OVERLAY_STATE = 1, NATIVE_H863_DISPATCH = 1, NATIVE_H864_DEBUGGER = 1, NATIVE_H865_LOCK_TIMEOUT = 1, NATIVE_H873_RR_WAIT = 2, NATIVE_H874_TARGET_PROBE = 1, NATIVE_H874_TARGET_POINT = 1, NATIVE_H875_SIGPAST = 2, "native-panel-bars" = 1, sheng_pmgr_run = 1, NATIVE_H868_START_STATUS = 1, NATIVE_H868_PATTERN_STATUS = 1, NATIVE_H869_PROBE_STATUS = 1, NATIVE_H872_FRAME_EXPORT = 1, NATIVE_H872_FRAME_HEADER = 1, NATIVE_H872_FRAME_DATA = 1, NATIVE_H872_FRAME_END = 1 }
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "f3867d32894947d6f08adfaa9074020e2239a5d2efef92f34e3da65f9f085db5"
 allowed_kernel_arg_additions = ["-ov", "sheng-fb-scan=1"]
-# H874 adds one bounded source/copy-target coordinate probe while retaining
-# 18 segments and the real runtime PMGR. The complete newly linked layout is
-# versioned rather than admitting an unchecked text/data offset change.
-kernel_segments_sha256 = "76fc37abb5914627db91d7c1970773202aef14c863c477e18a48cabc8029fbda"
+# H875 preserves the H874 segment count and real runtime PMGR while changing
+# bounded diagnostic words. The complete newly linked layout is versioned
+# rather than admitting an unchecked text/data offset change.
+kernel_segments_sha256 = "c2be692c89d692f44fe79dc36dba67d20ed8f7fe2e18470b8f2139e69284bc02"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
