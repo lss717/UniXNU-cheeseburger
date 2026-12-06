@@ -187,10 +187,10 @@ required_kernel_symbols = ["_sheng_pmgr_run", "__ZN25CheeseburgerPlatformPower7r
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
 kernel_args_sha256 = "f3867d32894947d6f08adfaa9074020e2239a5d2efef92f34e3da65f9f085db5"
 allowed_kernel_arg_additions = ["-ov", "sheng-fb-scan=1"]
-# H876 keeps the H875 diagnostic words but relinks them with the full guarded
-# PMGR runtime. The complete newly linked layout is versioned rather than
-# admitting an unchecked text/data offset change.
-kernel_segments_sha256 = "5318e6d2e054f7fcc9ee5f65007bb6850caf71ed07335ee1827ab923b8c02f07"
+# H877 keeps the H876 USB/display/SIGPast baseline and adds only the
+# backboardd HID note plus SpringBoard sendEvent observations. The measured
+# final linked layout remains versioned rather than admitting unchecked offsets.
+kernel_segments_sha256 = "9db4974285d35a5c9586a9f119f93236ab00280043285e3892e5b9b31d8cdc1c"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
