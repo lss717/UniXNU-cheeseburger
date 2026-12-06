@@ -59,6 +59,12 @@ volatile uint64_t native_usb_status_last_complete_ticks = 0;
 volatile uint32_t native_usb_reboot_requested = 0;
 }
 
+/* H872: optional in-memory source/scanout export. The display archive provides
+ * complete text records; this CDC driver drains them before normal msgbuf
+ * bytes so image evidence never enters the persistent UFS log writer. */
+extern "C" uint32_t native_legacy_frame_pair_usb_read(uint8_t *, uint32_t)
+    __attribute__((weak_import));
+
 // H410: the standard arm64 XNU reboot entry. It calls PEHaltRestart, which
 // ArmDTPlatform now routes to the existing PSCI SYSTEM_RESET. Never call this
 // from the USB poll/completion path; only the command worker thread does.
@@ -1002,6 +1008,12 @@ struct Ep0Device {
 	uint32_t
 	collectLog(uint8_t *output, uint32_t capacity)
 	{
+		if (native_legacy_frame_pair_usb_read != nullptr) {
+			const uint32_t frameLength = native_legacy_frame_pair_usb_read(output, capacity);
+			if (frameLength) {
+				return frameLength;
+			}
+		}
 		struct CheeseburgerMsgBuf *buffer = msgbufp;
 		if (buffer == nullptr || buffer->msg_bufc == nullptr ||
 		    buffer->msg_size <= 0 || buffer->msg_bufx < 0 ||
