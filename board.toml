@@ -195,7 +195,7 @@ kernel_segments_sha256 = "7765d047590875dfafda4572fbaea536c541542a28f73db3fec3c3
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
 # the non-zero 0xc00 residue, not this historical absolute-offset value.
-kernel_fat_offset = "0x201c00"
+kernel_fat_offset = "0x200c00"
 kernel_fat_residue = "0xc00"
 
 # Extra action entries appended after the kernel entry. The UniXNU UI already
