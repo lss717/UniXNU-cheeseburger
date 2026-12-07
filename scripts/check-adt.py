@@ -120,6 +120,8 @@ def main():
                      '/arm-io/ufshc is qcom,msm8998-ufshc + qcom,ufshc')
         report.check(ufshc is not None and u32(ufshc, 'p8,msm8998-direct-dma') == 1,
                      '/arm-io/ufshc has p8,msm8998-direct-dma=1')
+        report.check(ufshc is not None and u32(ufshc, 'p8,spi-intid') == 297,
+                     '/arm-io/ufshc has measured GIC INTID 297')
 
     chosen = child(root, 'chosen')
     report.check(chosen is not None, 'has /chosen')
