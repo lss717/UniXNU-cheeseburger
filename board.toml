@@ -190,7 +190,7 @@ allowed_kernel_arg_additions = ["-ov", "sheng-fb-scan", "-k"]
 # H877 keeps the H876 USB/display/SIGPast baseline and adds only the
 # backboardd HID note plus SpringBoard sendEvent observations. The measured
 # final linked layout remains versioned rather than admitting unchecked offsets.
-kernel_segments_sha256 = "b1ce9c88ca7b95e70ac202f6a172be17cf05ced6df0ae8de8c2351fde3af8d0a"
+kernel_segments_sha256 = "1eb494cc1bd2ab509a677fd81612d4d906eb35d8b8407958e724c508cc07601f"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
