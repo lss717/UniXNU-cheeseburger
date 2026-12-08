@@ -132,7 +132,7 @@ kernel_args = [
   "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
   "offline-legacy-retire=1",
-  "offline-legacy-unit-scale=1",
+  "offline-legacy-unit-scale=3",
   "sheng-disable-watchdogd=1",
   "sheng-log=1",
   "native-cpufreq-early=2",
@@ -174,7 +174,6 @@ kernel_args = [
   "cheeseburger-touch=1",
   "cheeseburger-touch-bringup=7",
   "h109-tick=0",
-  "-lr",
 ]
 
 # H844r-H876 bring-up baseline. The payload builder rejects a kernel or
@@ -184,11 +183,12 @@ kernel_args = [
 required_kernel_marker_counts = { TOUCH19 = 4, NativeHidInput = 42, IOHIDEventDriver = 12, IOHIDFamily = 27, CheeseburgerUsb = 4, H857_USB_RECOVERY = 1, H847_KERNEL_HEADER_OFFSET = 1, NATIVE_H848_STAGE = 2, NATIVE_H853_STAGE = 1, H853_STAGE10_EXPORT = 2, NATIVE_SBPC_GATE = 1, NATIVE_BKS_PORT_RECEIVER = 1, NATIVE_H860_BACKBOARD_OVERLAY = 1, NATIVE_H861_BACKBOARD_OVERLAY = 1, NATIVE_H862_OVERLAY_STATE = 1, NATIVE_H863_DISPATCH = 1, NATIVE_H864_DEBUGGER = 1, NATIVE_H865_LOCK_TIMEOUT = 1, NATIVE_H873_RR_WAIT = 2, NATIVE_H874_TARGET_PROBE = 1, NATIVE_H874_TARGET_POINT = 1, NATIVE_H875_SIGPAST = 2, NATIVE_H877_BACKBOARD_STAGE = 2, NATIVE_H881_NULL_HOLD = 1, NATIVE_H889_UFS_AGG = 1, NATIVE_H890_UFS_IRQ_AGG = 1, NATIVE_H888_UFS_WAIT = 1, NATIVE_H888_UFS_IRQ = 1, NATIVE_H895_STORE_READY = 1, NATIVE_H896_LOWRES = 1, NATIVE_H896_SWAP_TIMEOUT = 1, NATIVE_H897_SWAP_MODE = 1, NATIVE_H897_SWAP_GEOM = 1, "native-panel-bars" = 1, sheng_pmgr_run = 1, NATIVE_H868_START_STATUS = 1, NATIVE_H868_PATTERN_STATUS = 1, NATIVE_H869_PROBE_STATUS = 1, NATIVE_H872_FRAME_EXPORT = 1, NATIVE_H872_FRAME_HEADER = 1, NATIVE_H872_FRAME_DATA = 1, NATIVE_H872_FRAME_END = 1 }
 required_kernel_symbols = ["_sheng_pmgr_run", "__ZN25CheeseburgerPlatformPower7readAonEv", "__ZN25CheeseburgerPlatformPower8writeAonEy", "_sheng_original_pmgr_nub_create", "_sheng_original_pmgr_nub_read", "_sheng_original_pmgr_nub_write", "__ZN9ApplePMGR7readAonEv", "__ZN9ApplePMGR8writeAonEy"]
 required_kernel_arg_values = { cpus = "8", "sheng-smp" = "1", "sheng-smp-gic" = "1", "armcpu-spi-ipi" = "1", "armcpu-self-ipi" = "1", "cheeseburger-touch" = "1", "cheeseburger-touch-bringup" = "7" }
-kernel_args_sha256 = "12b099d169a4dff2c94ef0ef24734d069a992fdc70039a096a0018d604c426d3"
+kernel_args_sha256 = "84fd53423a6dd6ce0f9427d81286c98f06960dd505bd0a6bdd22525b4b5c6a3b"
 allowed_kernel_arg_additions = ["-ov", "-lr", "-k"]
-# H897 keeps the H896 low-resolution/33 ms timeout baseline and accepts the
-# same full-frame swap in either logical or physical coordinates. The measured
-# final linked layout remains versioned rather than admitting unchecked offsets.
+# H898 uses a fresh Data UUID and restores the full physical 1080x1920 display;
+# the H897 logical/physical full-frame validator and 33 ms swap timeout remain.
+# The measured final linked layout remains versioned rather than admitting
+# unchecked offsets.
 kernel_segments_sha256 = "86fc06b776aadb622b67595a2c97181b4a5ce55ee55f96cff10d203e867ec1b9"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
