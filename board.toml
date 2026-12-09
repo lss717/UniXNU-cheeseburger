@@ -189,7 +189,10 @@ allowed_kernel_arg_additions = ["-ov", "-lr", "-k"]
 # the H897 logical/physical full-frame validator and 33 ms swap timeout remain.
 # The measured final linked layout remains versioned rather than admitting
 # unchecked offsets.
-kernel_segments_sha256 = "62ad77d1482df0d61497ec40baf2bb1a335c6781d1cec5eb2c9e1ab5b0f4dfee"
+# H901 touch range + UIKit phase diagnostics keep the H899 file size, VM
+# addresses and VM sizes. Only __LINKEDIT.filesize grows by 392 bytes inside
+# its unchanged 7,503,872-byte VM segment.
+kernel_segments_sha256 = "1569c5fa9cb27ddf6878fa1a6a648b9f226667767dba19c945fe40149a0bfd9c"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
