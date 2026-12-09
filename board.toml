@@ -189,10 +189,11 @@ allowed_kernel_arg_additions = ["-ov", "-lr", "-k"]
 # the H897 logical/physical full-frame validator and 33 ms swap timeout remain.
 # The measured final linked layout remains versioned rather than admitting
 # unchecked offsets.
-# H904 combines the H903 UFS cache, stable touch contacts and the fixed
-# framebuffer worker pool. The new text grows __TEXT_EXEC and moves the tail
-# file offsets while retaining the 7,503,872-byte __LINKEDIT VM segment.
-kernel_segments_sha256 = "7a60dbaf89087af52d860745716816b647cd85e15547002ddfdf08125598a041"
+# H905 keeps H904's UFS cache and framebuffer worker pool while separating the
+# F12 12-bit raw coordinate domain from the physical 1079x1919 panel range.
+# The measured 18-segment layout keeps the same VM window with +112 bytes in
+# __LINKEDIT relative to H904.
+kernel_segments_sha256 = "3fd8aa896602cd6d8ef953f121c1f16a01bb5a16c264c83db988ee13ad50994d"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
