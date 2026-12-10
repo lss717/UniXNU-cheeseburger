@@ -197,7 +197,7 @@ allowed_kernel_arg_additions = ["-ov", "-lr", "-k"]
 # F12 12-bit raw coordinate domain from the physical 1079x1919 panel range.
 # The measured 18-segment layout keeps the same VM window with +112 bytes in
 # __LINKEDIT relative to H904.
-kernel_segments_sha256 = "ad43f04bc95b5d87d280081a3d954a7014c1ce332c741fa2e18232fa5d5fec3c"
+kernel_segments_sha256 = "45bf1bdcce00e09ba6bedce4d865141b24df68c9dd2f25d48df7afa09dc94754"
 # H860 adds the backboardd observer and a load-command-patched backboardd to
 # the payload addon. The larger but still contiguous FAT allocation moves the
 # complete kernel file to this measured offset; the loader safety condition is
