@@ -120,10 +120,11 @@ kernel_args = [
   # 0x8a rather than 0x0000008A to keep the command line plus the DarwinBoot-appended
   # zap-base under the 1024-byte boot_args limit. native-trace-amfi-syscall=1 and
   # h114-icc=0 are dropped because they were absent from every image since H603.
-  # H925: H924 proved the container path still disappeared while mobileactivationd
-  # itself remained disabled. Enable only that job; keep the unrelated crash-loop
-  # workarounds disabled.
-  "sheng-disable-jobs=com.apple.PerfPowerServices,com.apple.telephonyutilities.callservicesd,com.apple.bluetoothd",
+  # H932 restores the H591/H762-successful behavior: the official skip-Setup and
+  # com.apple.migration preferences are sufficient without launching the
+  # mobileactivationd migration path whose missing UCRT certificate traps every
+  # retry. Keep the unrelated crash-loop workarounds disabled.
+  "sheng-disable-jobs=com.apple.mobileactivationd,com.apple.PerfPowerServices,com.apple.telephonyutilities.callservicesd,com.apple.bluetoothd",
   # H867: -lpm restores the H762 logical-PM path. lp=4 must not start with '-'
   # because Darwin bootargs treats every dashed token as the numeric boolean 1.
   "offline-mobile-graphics-load=1",
