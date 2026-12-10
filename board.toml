@@ -210,7 +210,7 @@ kernel_segments_sha256 = "6f912d0e4bf5a73489c640258ac35ffc2f993efe296c5b51162985
 # H931 removes the DataArk file while retaining the official migration and
 # Setup preferences; its measured/contiguous payload layout is 0x5b1c00 with
 # the same 0xc00 residue and loader alignment constraint.
-kernel_fat_offset = "0x52cc00"
+kernel_fat_offset = "0x6bac00"
 kernel_fat_residue = "0xc00"
 
 # Extra action entries appended after the kernel entry. The UniXNU UI already
