@@ -124,7 +124,11 @@ kernel_args = [
   # com.apple.migration preferences are sufficient without launching the
   # mobileactivationd migration path whose missing UCRT certificate traps every
   # retry. Keep the unrelated crash-loop workarounds disabled.
-  "sheng-disable-jobs=com.apple.mobileactivationd,com.apple.PerfPowerServices,com.apple.telephonyutilities.callservicesd",
+  # H934 restores the exact H918 disable set. H933 had removed bluetoothd
+  # solely for argument headroom, but the measured H918 line and the dynamic
+  # zap-base/NUL gate both fit. Keep bluetoothd stopped while testing the
+  # preserved H918 Data image against the current H928-derived kernel.
+  "sheng-disable-jobs=com.apple.mobileactivationd,com.apple.PerfPowerServices,com.apple.telephonyutilities.callservicesd,com.apple.bluetoothd",
   # H867: -lpm restores the H762 logical-PM path. lp=4 must not start with '-'
   # because Darwin bootargs treats every dashed token as the numeric boolean 1.
   "offline-mobile-graphics-load=1",
